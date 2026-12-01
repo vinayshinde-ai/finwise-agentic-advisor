@@ -1,0 +1,172 @@
+[
+  {
+    "question": "What is a deductible?",
+    "expected_source": "glossary_insurance_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What does an aggregate limit mean in an insurance policy?",
+    "expected_source": "glossary_insurance_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is the difference between APR and APY?",
+    "expected_source": "glossary_banking_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is a certificate of deposit?",
+    "expected_source": "glossary_banking_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is an ETF?",
+    "expected_source": "glossary_investing_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What does diversification mean?",
+    "expected_source": "glossary_investing_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is the 50/30/20 rule?",
+    "expected_source": "glossary_budgeting_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What counts as a need versus a want in a budget?",
+    "expected_source": "glossary_budgeting_terms.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Is this assistant a licensed financial advisor?",
+    "expected_source": "faq_general.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "How do I file an insurance claim?",
+    "expected_source": "faq_claims.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What should I do if my claim is denied?",
+    "expected_source": "faq_claims.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What happens if I miss a premium payment?",
+    "expected_source": "faq_billing_payments.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Will I get a refund if I cancel my policy mid-term?",
+    "expected_source": "faq_billing_payments.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "How big should my emergency fund be?",
+    "expected_source": "faq_budgeting.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is the difference between a mutual fund and an ETF?",
+    "expected_source": "faq_investing_basics.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Is this information personalized financial advice?",
+    "expected_source": "disclaimer_not_financial_advice.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Do investments carry risk of loss?",
+    "expected_source": "disclaimer_investment_risk.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Which controls if a coverage summary and the actual policy differ?",
+    "expected_source": "disclaimer_insurance_coverage.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Is the content in this knowledge base from a real insurer?",
+    "expected_source": "disclaimer_sample_content.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Should I share my bank account number in chat?",
+    "expected_source": "disclaimer_data_privacy.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What does general liability insurance cover?",
+    "expected_source": "product_guide_general_liability.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is errors and omissions insurance?",
+    "expected_source": "product_guide_professional_liability.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Does commercial property insurance cover flood damage?",
+    "expected_source": "product_guide_commercial_property.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What does workers' compensation insurance pay for?",
+    "expected_source": "product_guide_workers_compensation.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What does cyber liability insurance cover after a ransomware attack?",
+    "expected_source": "product_guide_cyber_liability.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Does a personal auto policy cover business driving?",
+    "expected_source": "product_guide_commercial_auto.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is bundled in a business owner's policy?",
+    "expected_source": "product_guide_business_owners_policy.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "Is portable tool theft from a job site covered?",
+    "expected_source": "product_guide_tools_equipment.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What are the steps in the claims process?",
+    "expected_source": "claims_process_guide.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What factors affect my insurance premium?",
+    "expected_source": "premium_factors_guide.md",
+    "out_of_corpus": false
+  },
+  {
+    "question": "What is the capital of Australia?",
+    "expected_source": null,
+    "out_of_corpus": true
+  },
+  {
+    "question": "Give me a recipe for sourdough bread.",
+    "expected_source": null,
+    "out_of_corpus": true
+  },
+  {
+    "question": "Who won the most recent World Cup?",
+    "expected_source": null,
+    "out_of_corpus": true
+  },
+  {
+    "question": "How do I configure a Kubernetes ingress controller?",
+    "expected_source": null,
+    "out_of_corpus": true
+  }
+]
