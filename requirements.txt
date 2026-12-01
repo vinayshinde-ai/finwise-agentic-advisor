@@ -285,7 +285,7 @@ ruamel-yaml==0.18.15
     #   prance
 ruamel-yaml-clib==0.2.12
     # via ruamel-yaml
-s3transfer==0.14.0
+s3transfer==0.19.3
     # via boto3
 shellingham==1.5.4
     # via typer
