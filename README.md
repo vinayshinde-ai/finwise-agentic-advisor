@@ -16,7 +16,7 @@
 
 <br/>
 
-**Architected, Built & Deployed by [Vinay Shinde](https://github.com/vinayshinde-ai)**
+**Architected & Deployed by [Vinay Shinde](https://github.com/vinayshinde-ai)**
 *Generative AI Engineer*
 
 ---
@@ -345,16 +345,12 @@ This project is licensed under the **MIT License** — see the [LICENSE](LICENSE
 
 ### Author & Maintainer
 
-**Vinay Shinde**
-*Generative AI Engineer*
+**Vinay Shinde** · *Generative AI Engineer*
 
-Architected, built and deployed FinWise end to end:
+Architected and deployed FinWise on AWS:
 
-- **Architecture:** designed the multi-agent orchestration, RAG pipeline and the AWS production architecture
-- **Build:** developed the Strands agents, tools, Pydantic structured outputs, knowledge-base retrieval and the Next.js streaming UI
-- **Deploy:** delivered serverless ARM64 releases on Amazon Bedrock AgentCore with CodeBuild, ECR, Amplify and AWS CDK, including a full region migration
-- **Responsible AI & Security:** configured and tuned Bedrock Guardrails, Cognito JWT authentication, least-privilege IAM and per-request isolation
-- **Evaluation & Operations:** built the RAG evaluation, guardrail regression and latency/cost benchmarking tooling, with CI on every change
+- **Architecture:** designed the multi-agent orchestration, RAG pipeline and AWS production architecture
+- **Deployment:** delivered serverless ARM64 releases on Amazon Bedrock AgentCore with CodeBuild, ECR, Amplify and AWS CDK, including a full region migration
+- **Security & Operations:** configured Bedrock Guardrails, Cognito JWT and least-privilege IAM, and ran evaluation, benchmarking and CI
 
-- **GitHub:** [@vinayshinde-ai](https://github.com/vinayshinde-ai)
-- **Specialization:** Agentic AI, Multi-Agent Systems, Amazon Bedrock, RAG, LLMOps, Cloud Architecture
+**GitHub:** [@vinayshinde-ai](https://github.com/vinayshinde-ai) · **Focus:** Agentic AI, Amazon Bedrock, RAG, LLMOps, Cloud Architecture
