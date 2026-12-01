@@ -300,6 +300,28 @@ export function getUserId(): string | null {
   }
 }
 
+/**
+ * Display name for the signed-in user, from the Cognito access token's
+ * `username` claim. For display only; never use it for authorization.
+ */
+export function getUsername(): string | null {
+  if (!tokenState) return null;
+  try {
+    const base64 = tokenState.accessToken
+      .split(".")[1]
+      .replace(/-/g, "+")
+      .replace(/_/g, "/");
+    const payload = JSON.parse(
+      typeof atob !== "undefined"
+        ? atob(base64)
+        : Buffer.from(base64, "base64").toString("utf-8")
+    );
+    return typeof payload.username === "string" ? payload.username : null;
+  } catch {
+    return null;
+  }
+}
+
 // ─── Session Expiry Handling ─────────────────────────────────────────────────
 
 /**

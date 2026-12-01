@@ -1,9 +1,12 @@
 import { useState, useRef, useEffect } from "react";
+import Icon from "./Icons";
 
 interface ChatInputProps {
   onSend: (message: string) => void;
   disabled: boolean;
 }
+
+const MAX_LENGTH = 4000;
 
 export default function ChatInput({ onSend, disabled }: ChatInputProps) {
   const [input, setInput] = useState("");
@@ -13,7 +16,7 @@ export default function ChatInput({ onSend, disabled }: ChatInputProps) {
     const textarea = textareaRef.current;
     if (textarea) {
       textarea.style.height = "auto";
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 150)}px`;
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
     }
   }, [input]);
 
@@ -38,11 +41,12 @@ export default function ChatInput({ onSend, disabled }: ChatInputProps) {
       <textarea
         ref={textareaRef}
         value={input}
-        onChange={(e) => setInput(e.target.value)}
+        onChange={(e) => setInput(e.target.value.slice(0, MAX_LENGTH))}
         onKeyDown={handleKeyDown}
-        placeholder="Ask about budgets, investments, insurance planning..."
+        placeholder="Ask about budgets, investments or your policy…"
         disabled={disabled}
         rows={1}
+        maxLength={MAX_LENGTH}
         aria-label="Message input"
       />
       <button
@@ -51,7 +55,7 @@ export default function ChatInput({ onSend, disabled }: ChatInputProps) {
         className="send-btn"
         aria-label="Send message"
       >
-        ↑
+        <Icon name="send" size={18} />
       </button>
     </form>
   );

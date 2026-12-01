@@ -3,6 +3,8 @@ import Head from "next/head";
 import ChatInput from "../src/components/ChatInput";
 import ChatMessage from "../src/components/ChatMessage";
 import LoginForm from "../src/components/LoginForm";
+import Icon, { IconName } from "../src/components/Icons";
+import { BRAND } from "../src/lib/brand";
 import {
   signIn,
   signOut,
@@ -13,6 +15,7 @@ import {
   restoreConversationHistory,
   clearConversationHistory,
   getUserId,
+  getUsername,
   ChatMessage as AuthChatMessage,
 } from "../src/lib/auth";
 import {
@@ -22,13 +25,19 @@ import {
   WafErrorInfo,
 } from "../src/lib/agent";
 
-const SUGGESTIONS = [
-  "Create a monthly budget for $6,000 income",
-  "Analyze AAPL and MSFT stock performance",
-  "Build a conservative portfolio for $25K",
-  "Compare NVDA, TSLA, and META over 6 months",
-  "What's the 50/30/20 rule for budgeting?",
-  "How should I allocate savings for insurance premiums?",
+const SUGGESTIONS: { icon: IconName; label: string; text: string }[] = [
+  { icon: "wallet", label: "Budget", text: "Create a monthly budget for $6,000 income" },
+  { icon: "trend", label: "Stocks", text: "Analyze AAPL and MSFT stock performance" },
+  { icon: "pie", label: "Portfolio", text: "Build a conservative portfolio for $25K" },
+  { icon: "compare", label: "Compare", text: "Compare NVDA, TSLA, and META over 6 months" },
+  { icon: "book", label: "Policy", text: "What does cyber liability insurance cover?" },
+  { icon: "shield", label: "Planning", text: "How should I allocate savings for insurance premiums?" },
+];
+
+const CAPABILITIES: { icon: IconName; title: string; text: string }[] = [
+  { icon: "wallet", title: "Budget planning", text: "50/30/20 budgets and spending analysis" },
+  { icon: "trend", title: "Investment analysis", text: "Live stock research and portfolios" },
+  { icon: "book", title: "Policy knowledge", text: "Cited answers from approved documents" },
 ];
 
 export default function Home() {
@@ -226,8 +235,9 @@ export default function Home() {
 
   if (!authChecked) {
     return (
-      <div className="loading">
-        <p>Loading...</p>
+      <div className="loading" role="status">
+        <span className="spinner dark" aria-hidden="true" />
+        Loading…
       </div>
     );
   }
@@ -236,11 +246,11 @@ export default function Home() {
     return (
       <>
         <Head>
-          <title>Sign In — FinWise</title>
+          <title>Sign in — {BRAND.title}</title>
         </Head>
         {sessionExpired && (
           <div className="session-expired-banner" role="alert">
-            Your session expired, please sign in again.
+            Your session expired. Please sign in again.
           </div>
         )}
         <LoginForm onLogin={handleLogin} error={authError} />
@@ -248,94 +258,133 @@ export default function Home() {
     );
   }
 
+  const userLabel = getUsername() || "Signed in";
+
   return (
     <>
       <Head>
-        <title>FinWise — AI Financial Advisor</title>
+        <title>{BRAND.title} — {BRAND.tagline}</title>
       </Head>
-      <div className="app-container">
-        {/* Header */}
-        <header className="header">
-          <div className="header-brand">
-            <div className="header-logo">FW</div>
+      <div className="app-shell">
+        {/* Sidebar */}
+        <aside className="sidebar">
+          <div className="brand-row">
+            <div className="brand-logo">{BRAND.logoText}</div>
             <div>
-              <h1>FinWise</h1>
-              <p>Budget planning &bull; Investment analysis &bull; Insurance guidance</p>
+              <div className="brand-name">{BRAND.productName}</div>
+              <div className="brand-client">{BRAND.clientName || BRAND.tagline}</div>
             </div>
           </div>
-          <div className="header-actions">
-            <button
-              onClick={startNewChat}
-              className="signout-btn"
-              disabled={isStreaming}
-            >
-              New Chat
-            </button>
-            <button onClick={handleLogout} className="signout-btn">
-              Sign Out
-            </button>
-          </div>
-        </header>
 
-        {/* Chat Area */}
-        <main className="chat-area">
-          {messages.length === 0 && (
-            <div className="empty-state">
-              <div className="icon">💼</div>
-              <h2>How can I help with your finances today?</h2>
-              <p>
-                Get personalized budget advice, investment portfolio
-                recommendations, stock analysis, and insurance planning guidance.
+          <button className="new-chat-btn" onClick={startNewChat} disabled={isStreaming}>
+            <Icon name="plus" size={16} /> New chat
+          </button>
+
+          <nav className="capabilities" aria-label="Capabilities">
+            <div className="section-label">Specialist agents</div>
+            {CAPABILITIES.map((c) => (
+              <div key={c.title} className="capability">
+                <span className="cap-icon"><Icon name={c.icon} size={16} /></span>
+                <div>
+                  <strong>{c.title}</strong>
+                  <span>{c.text}</span>
+                </div>
+              </div>
+            ))}
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="status-row">
+              <span className="status-dot" /> AgentCore Runtime · {BRAND.regionLabel}
+            </div>
+            <div className="status-row">
+              <Icon name="shield" size={14} /> Bedrock Guardrails active
+            </div>
+            <div className="user-row">
+              <div className="user-avatar">{userLabel.charAt(0).toUpperCase()}</div>
+              <span className="user-name" title={userLabel}>{userLabel}</span>
+              <button className="icon-btn" onClick={handleLogout} aria-label="Sign out" title="Sign out">
+                <Icon name="logout" size={16} />
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main */}
+        <div className="main">
+          <header className="topbar">
+            <div className="topbar-title">
+              <div className="brand-logo small mobile-only">{BRAND.logoText}</div>
+              <div>
+                <h1>{BRAND.tagline}</h1>
+                <p>Budget planning · Investment analysis · Policy guidance</p>
+              </div>
+            </div>
+            <div className="topbar-actions">
+              <span className="pill"><span className="status-dot" /> Online</span>
+              <button className="ghost-btn mobile-only" onClick={startNewChat} disabled={isStreaming} aria-label="New chat">
+                <Icon name="plus" size={16} />
+              </button>
+              <button className="ghost-btn mobile-only" onClick={handleLogout} aria-label="Sign out">
+                <Icon name="logout" size={16} />
+              </button>
+            </div>
+          </header>
+
+          <main className="chat-area">
+            <div className="chat-inner">
+              {messages.length === 0 && (
+                <section className="welcome">
+                  <div className="welcome-badge"><Icon name="sparkle" size={14} /> Multi-agent AI on Amazon Bedrock</div>
+                  <h2>How can I help with your finances today?</h2>
+                  <p>
+                    Ask about budgets, investments or your insurance policy. Specialist agents work
+                    together and cite their sources.
+                  </p>
+                  <div className="suggestions">
+                    {SUGGESTIONS.map((s) => (
+                      <button key={s.text} className="suggestion" onClick={() => handleSend(s.text)}>
+                        <span className="suggestion-icon"><Icon name={s.icon} size={18} /></span>
+                        <span className="suggestion-text">
+                          <span className="suggestion-label">{s.label}</span>
+                          {s.text}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {messages.map((msg) => (
+                <ChatMessage key={msg.id} message={msg} />
+              ))}
+
+              {isStreaming && (
+                <div className="streaming" role="status">
+                  <div className="message-avatar" aria-hidden="true"><Icon name="sparkle" size={16} /></div>
+                  <div className="typing">
+                    <span className="dot" /><span className="dot" /><span className="dot" />
+                    <span className="typing-label">Agents are working on your answer…</span>
+                  </div>
+                </div>
+              )}
+
+              <div ref={chatEndRef} />
+            </div>
+          </main>
+
+          <div className="input-area">
+            <div className="input-inner">
+              {rateLimitCountdown > 0 && (
+                <div className="rate-limit-banner" role="alert">
+                  Rate limit reached. You can send a new message in {rateLimitCountdown} second{rateLimitCountdown !== 1 ? "s" : ""}.
+                </div>
+              )}
+              <ChatInput onSend={handleSend} disabled={isStreaming || rateLimitCountdown > 0} />
+              <p className="disclaimer">
+                AI-generated guidance for information only. It is not financial advice; consult a licensed advisor before making decisions.
               </p>
-              <div className="suggestions">
-                {SUGGESTIONS.map((suggestion) => (
-                  <button
-                    key={suggestion}
-                    onClick={() => handleSend(suggestion)}
-                  >
-                    {suggestion}
-                  </button>
-                ))}
-              </div>
             </div>
-          )}
-
-          {messages.map((msg) => (
-            <ChatMessage key={msg.id} message={msg} />
-          ))}
-
-          {isStreaming && (
-            <div className="streaming">
-              <div className="dots">
-                <span className="dot" />
-                <span className="dot" />
-                <span className="dot" />
-              </div>
-              Analyzing...
-            </div>
-          )}
-
-          <div ref={chatEndRef} />
-        </main>
-
-        {/* Input Area */}
-        <div className="input-area">
-          {rateLimitCountdown > 0 && (
-            <div className="rate-limit-banner" role="alert">
-              ⏳ Rate limit reached. You can send a new message in {rateLimitCountdown} second{rateLimitCountdown !== 1 ? "s" : ""}.
-            </div>
-          )}
-          <ChatInput onSend={handleSend} disabled={isStreaming || rateLimitCountdown > 0} />
-        </div>
-
-        {/* Footer Branding */}
-        <div className="footer-brand">
-          <div className="footer-status">
-            <span className="status-dot"></span>
-            <span>AgentCore Runtime &bull; US East (N. Virginia)</span>
-          </div>
-          <div className="footer-info">
-            AI-Powered Multi-Agent Platform &bull; Secured with Bedrock Guardrails
           </div>
         </div>
       </div>
