@@ -354,7 +354,7 @@ uvicorn==0.35.0
     #   bedrock-agentcore
     #   bedrock-agentcore-starter-toolkit
     #   mcp
-watchdog==6.0.0
+watchdog==7.1.1
     # via
     #   strands-agents
     #   strands-agents-tools
