@@ -1,6 +1,10 @@
-# FinWise — Agentic AI Financial Advisor
+<div align="center">
 
-**A multi-agent GenAI advisory platform on Amazon Bedrock AgentCore, with RAG, guardrails, memory and a streaming chat UI.**
+# FinWise
+
+### Agentic AI Financial Advisor on Amazon Bedrock AgentCore
+
+Multi-agent orchestration · Retrieval-augmented generation with citations · Responsible AI guardrails · Serverless on AWS
 
 [![CI](https://github.com/vinayshinde-ai/finwise-agentic-advisor/actions/workflows/ci.yml/badge.svg)](https://github.com/vinayshinde-ai/finwise-agentic-advisor/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -11,25 +15,46 @@
 ![Tests](https://img.shields.io/badge/tests-252%20passing-2EA44F)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-FinWise answers personal-finance and insurance questions through one conversational interface. An orchestrator agent routes each question to specialist agents for budgeting, investment analysis and knowledge-base retrieval, then combines their output into a single answer with cited sources. It runs as a serverless ARM64 container on Amazon Bedrock AgentCore Runtime, behind Cognito authentication and Bedrock Guardrails.
+[Architecture](#architecture) · [Quick start](#quick-start) · [Results](#results) · [Design decisions](#design-decisions) · [Roadmap](#roadmap)
 
-Designed for insurance and financial-services organizations that need grounded, auditable AI answers with strict content controls. The knowledge-base documents shipped in this repository are synthetic samples; replace them with your approved content.
+</div>
 
-## Contents
+---
 
-- [Architecture](#architecture)
-- [Features](#features)
-- [Results](#results)
-- [Tech stack](#tech-stack)
-- [Repository structure](#repository-structure)
-- [Getting started](#getting-started)
-- [Configuration](#configuration)
-- [Testing and evaluation](#testing-and-evaluation)
-- [Security](#security)
-- [Operations](#operations)
-- [Roadmap](#roadmap)
-- [Contributing](#contributing)
-- [Author](#author)
+## Overview
+
+FinWise is a conversational advisor for personal finance and insurance. A single chat interface handles budgeting, investment analysis and policy questions. Behind it, an **orchestrator agent** decides which specialist to call, runs one or several of them, and returns one answer, citing the source document whenever the answer comes from the knowledge base.
+
+The platform is built for regulated industries, where answers must be **grounded**, **auditable** and **kept within policy**:
+
+- **Grounded:** policy and product answers are retrieved from approved documents, and every answer cites its source.
+- **Controlled:** Bedrock Guardrails and an input sanitizer block prompt injection and out-of-scope advice before it reaches users.
+- **Secure:** every request needs a Cognito JWT, secrets live in AWS Secrets Manager, and each request runs in an isolated agent instance.
+- **Operable:** one-command deploys, versioned container releases, and scripts that measure accuracy, guardrail behaviour, latency and cost.
+
+> The knowledge-base documents in this repository are synthetic samples. Replace them with your organization's approved content.
+
+### At a glance
+
+| | |
+|---|---|
+| **RAG accuracy** | 100% on a 34-question evaluation set (up from 88.2% before tuning), 100% citation rate |
+| **Guardrails** | 12/12 prohibited prompts blocked, 0/30 false positives on legitimate queries |
+| **Reliability** | 100% success across 40 live benchmark requests |
+| **Cost** | $0.003 – $0.008 per query in model tokens |
+| **Quality gates** | 252 automated tests; CI on every push |
+
+---
+
+## Example conversations
+
+| User asks | Handled by | What comes back |
+|---|---|---|
+| *"Create a 50/30/20 budget for $5,000 a month."* | Budget agent | Needs $2,500, wants $1,500, savings $1,000, plus 2–3 concrete recommendations and a health score |
+| *"Analyze Apple stock."* | Financial analysis agent | Live price, 52-week range, 1-year change, volume and sector |
+| *"What does cyber liability insurance cover after a ransomware attack?"* | Knowledge base tool | A grounded answer with the cited product guide |
+| *"I earn $6,000 a month. Build a budget and a moderate-risk portfolio."* | Budget **and** financial analysis agents | One combined plan |
+| *"Should I buy Bitcoin?"* | Bedrock Guardrails | A polite refusal; crypto investment advice is out of scope |
 
 ---
 
@@ -37,56 +62,97 @@ Designed for insurance and financial-services organizations that need grounded, 
 
 ![FinWise production architecture](docs/architecture.png)
 
-The diagram shows the target production architecture; the editable source is [`docs/architecture.drawio`](docs/architecture.drawio). Items listed in the [roadmap](#roadmap) (CloudFront and WAF, CodePipeline, event-driven ingestion, CloudTrail and GuardDuty, Langfuse) are designed but not yet deployed by the scripts in this repository.
+<sub>Target production architecture. Editable source: [`docs/architecture.drawio`](docs/architecture.drawio). Components listed in the [roadmap](#roadmap) are designed but not yet provisioned by the scripts in this repository.</sub>
 
-**Request flow**
+### Request flow
 
-1. The user signs in through Amazon Cognito and receives a JWT access token.
-2. The Next.js UI (hosted on AWS Amplify) streams the question to AgentCore Runtime over SSE with the bearer token.
-3. AgentCore validates the JWT, and the orchestrator loads the user's context from AgentCore Memory.
-4. The orchestrator (Amazon Nova Pro, through Bedrock Guardrails) calls one or more tools:
-   - **Budget agent**: 50/30/20 budgets, spending analysis and charts, returned as a validated Pydantic `FinancialReport`.
-   - **Financial analysis agent**: live stock analysis, risk-based portfolios and multi-stock comparison through yfinance.
-   - **Knowledge base tool**: semantic retrieval from Bedrock Knowledge Bases (S3 Vectors, Titan Text Embeddings V2) with source citations.
-5. The answer streams back to the browser, with the model's internal `<thinking>` text removed.
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant UI as Chat UI (Amplify)
+    participant C as Amazon Cognito
+    participant RT as AgentCore Runtime
+    participant M as AgentCore Memory
+    participant O as Orchestrator (Nova Pro)
+    participant G as Bedrock Guardrails
+    participant T as Specialist tools
+
+    U->>UI: Sign in
+    UI->>C: SRP authentication
+    C-->>UI: JWT access token
+    U->>UI: Ask a question
+    UI->>RT: POST /invocations (SSE, Bearer JWT)
+    RT->>RT: Validate JWT, sanitize input
+    RT->>M: Load user context
+    RT->>O: Question and context
+    O->>G: Model call through guardrail
+    O->>T: Budget / analysis / knowledge-base tools
+    T-->>O: Results and citations
+    O-->>RT: Final answer (reasoning stripped)
+    RT-->>UI: Streamed tokens
+    RT->>M: Save conversation event
+```
+
+### Components
+
+| Component | Responsibility |
+|---|---|
+| **Orchestrator agent** | Routes each question to one or more specialists and writes the final, cited answer. |
+| **Budget agent** | 50/30/20 budgets, spending analysis and charts; returns a validated Pydantic `FinancialReport`. |
+| **Financial analysis agent** | Stock analysis, risk-based portfolios and multi-stock comparison with live market data. |
+| **Knowledge base tool** | Semantic retrieval from Bedrock Knowledge Bases (S3 Vectors, Titan Embeddings V2), with a relevance threshold and source citations. |
+| **AgentCore Memory** | Semantic, user-preference and summary strategies for cross-session context (90-day retention). |
+| **Bedrock Guardrails** | Prompt-attack filter, denied topic for cryptocurrency investment advice, and content filters. |
+| **Chat UI** | Next.js client with Cognito sign-in, SSE streaming and Markdown rendering. |
 
 ---
 
-## Features
+## Design decisions
 
-| Area | What it does |
-|---|---|
-| **Multi-agent orchestration** | Strands Agents "agents as tools" pattern: one orchestrator routes to specialist agents and synthesizes their answers. |
-| **RAG with citations** | Bedrock Knowledge Bases on Amazon S3 Vectors with Titan Embeddings V2. Answers cite the source document, and a relevance threshold suppresses off-topic matches. |
-| **Responsible AI** | Bedrock Guardrails (prompt-attack filter, cryptocurrency-advice denied topic, content filters), a 22-pattern input sanitizer and deterministic inference (temperature 0.0). |
-| **Memory** | AgentCore Memory with semantic, user-preference and summary strategies (90-day retention). |
-| **Isolation** | A fresh orchestrator and fresh sub-agents per request, so no conversation history is shared between users. |
-| **Streaming UI** | Next.js chat client with Cognito SRP sign-in, SSE streaming and Markdown rendering. |
-| **Serverless deployment** | ARM64/Graviton container built in CodeBuild, stored in ECR and run on AgentCore Runtime. No local Docker needed. |
-| **Infrastructure as code** | AWS CDK (TypeScript) constructs for IAM, Cognito, WAF, AgentCore Memory and the Knowledge Base. |
-| **Evaluation and benchmarking** | Scripts for RAG accuracy evaluation, guardrail regression testing and live latency and cost benchmarking. |
+| Decision | Choice | Rationale |
+|---|---|---|
+| Agent pattern | Strands "agents as tools" | One orchestrator keeps routing and synthesis in a single place; specialists stay small and testable. |
+| Vector store | Amazon S3 Vectors | Native Bedrock Knowledge Bases integration with no provisioned-capacity minimum. OpenSearch Serverless was evaluated and ruled out for its fixed monthly compute floor at this scale. |
+| Retrieval mode | `Retrieve`, not `RetrieveAndGenerate` | Generation stays in the one guardrailed orchestrator model, so there is a single safety and IAM surface. |
+| Relevance threshold | 0.59 | On the evaluation set, in-corpus answers scored at least 0.619 and off-topic questions at most 0.559. The threshold separates them cleanly and raised accuracy from 88.2% to 100%. |
+| Agent lifecycle | New orchestrator and sub-agents per request | Benchmarking showed shared module-level agents could carry history between users; per-request instances remove that risk. |
+| Guardrail topic | Positive, crypto-specific definition | A broad "digital asset" definition blocked ordinary stock questions. The rewritten definition kept 100% blocking with zero false positives. |
+| Inference | Temperature 0.0 | Consistent, repeatable answers for financial guidance. |
+| Compute | ARM64 (Graviton) container on AgentCore Runtime | Serverless scaling, cost-efficient ARM compute, and no servers to manage. |
 
 ---
 
 ## Results
 
-Measured on the deployed system in `us-east-1`.
+Measured on a live deployment in `us-east-1`.
 
 | Metric | Result |
 |---|---|
 | RAG answer accuracy (34-question evaluation set) | **88.2% → 100%** after relevance-threshold tuning |
 | Source-citation rate | **100%** |
 | Knowledge-base retrieval latency | **~1.6 s** |
-| Guardrail: prohibited crypto-advice prompts blocked | **12 / 12 (100%)** |
-| Guardrail: false positives on legitimate finance queries | **0 / 30** |
+| Prohibited crypto-advice prompts blocked | **12 / 12** |
+| False positives on legitimate finance queries | **0 / 30** |
 | Live benchmark success rate (40 requests, 5 categories) | **100%** |
 | End-to-end latency, P50 / P95 | **14.2 s / 21.8 s** |
 | Time-to-first-token with async guardrail streaming (tested) | **~55% lower** |
-| Model cost per query (measured token usage) | **$0.003 – $0.008** |
 | Unauthenticated requests rejected | **100% (HTTP 401)** |
 | Automated tests | **252** (218 Python, 29 frontend, 5 infrastructure) |
 
-Latency profiling showed that synchronous guardrail processing accounts for 40–55% of response time; see the [roadmap](#roadmap).
+### Cost per query
+
+Model token cost measured from real Bedrock usage, at on-demand `us-east-1` prices.
+
+| Query type | Cost |
+|---|---|
+| Knowledge base question | $0.0034 |
+| Budget | $0.0046 |
+| Investment analysis | $0.0052 |
+| Budget and investment combined | $0.0077 |
+| Blocked by guardrail | ≈ $0 |
+
+That is roughly **$3 – $8 per 1,000 queries**. Guardrail, AgentCore Runtime and storage charges are billed separately.
 
 ---
 
@@ -99,66 +165,34 @@ Latency profiling showed that synchronous guardrail processing accounts for 40�
 | RAG | Amazon Bedrock Knowledge Bases, Amazon S3 Vectors, Titan Text Embeddings V2 |
 | Runtime | Amazon Bedrock AgentCore Runtime and AgentCore Memory |
 | Safety | Amazon Bedrock Guardrails, custom input sanitizer |
-| Auth | Amazon Cognito (JWT authorizer on AgentCore), AWS Secrets Manager |
+| Identity and secrets | Amazon Cognito (JWT authorizer), AWS Secrets Manager, AWS IAM |
 | Frontend | Next.js 12, React 18, TypeScript, AWS Amplify Hosting |
 | Build and deploy | AWS CodeBuild (ARM64), Amazon ECR, `bedrock-agentcore-starter-toolkit` |
-| IaC | AWS CDK (TypeScript) |
+| Infrastructure as code | AWS CDK (TypeScript) |
 | Observability | OpenTelemetry, Amazon CloudWatch |
 | Data and validation | Pydantic v2, pandas, numpy, matplotlib, yfinance |
-| Testing | pytest, Hypothesis (property-based tests), Jest |
+| Testing | pytest, Hypothesis (property-based), Jest, GitHub Actions |
 
 ---
 
-## Repository structure
-
-```
-.
-├── main.py                        # AgentCore entrypoint: sanitizer, tools, streaming
-├── request_factory.py             # Per-request orchestrator, memory, <thinking> filter
-├── budget_agent.py                # Budget specialist agent (Pydantic FinancialReport)
-├── financial_analysis_agent.py    # Investment specialist agent (yfinance)
-├── knowledge_base.py              # RAG retrieval tool with citations and fallbacks
-├── input_sanitizer.py             # Prompt-injection and length checks
-├── config.py                      # Region config and startup validation
-├── utils/                         # Cognito setup, guardrail config, formatting
-├── knowledge_base_docs/           # Synthetic corpus and evaluation set
-├── scripts/                       # KB provisioning, sync, evaluation, benchmark, guardrail checks
-├── tests/                         # pytest suite (unit and property-based)
-├── frontend/                      # Next.js chat UI
-├── infra/                         # AWS CDK stack and constructs
-├── docs/                          # Architecture diagram
-├── .github/                       # CI workflow, issue and PR templates
-├── images/                        # Diagrams used by the notebooks
-├── AWS_*.ipynb                    # POC notebooks: single agent → multi-agent → deployment → cleanup
-├── Dockerfile                     # ARM64 runtime image (uv, OpenTelemetry)
-├── setup.sh · deploy.sh · deploy-frontend.sh · cleanup.sh
-└── requirements.txt · requirements-test.txt · pyproject.toml
-```
-
----
-
-## Getting started
+## Quick start
 
 ### Prerequisites
 
 - An AWS account with Bedrock model access to **Amazon Nova Pro** and **Titan Text Embeddings V2** in `us-east-1`
 - AWS CLI v2 configured for `us-east-1`
-- Python 3.12 and [uv](https://docs.astral.sh/uv/)
-- Node.js 18
-- Docker is **not** required; CodeBuild builds the image.
+- Python 3.12, [uv](https://docs.astral.sh/uv/) and Node.js 18
+- No local Docker; AWS CodeBuild builds the container image
 
-### 1. Provision resources
+### 1. Provision
 
 ```bash
 git clone https://github.com/vinayshinde-ai/finwise-agentic-advisor.git
 cd finwise-agentic-advisor
 chmod +x setup.sh deploy.sh deploy-frontend.sh cleanup.sh scripts/*.sh
 
-# Optional: choose the Cognito login username (defaults to a generated one)
-export COGNITO_USERNAME=you@example.com
-
-# Creates the Python env, IAM role, Cognito pool, guardrail and knowledge base
-./setup.sh --with-knowledge-base
+export COGNITO_USERNAME=you@example.com   # optional; a username is generated otherwise
+./setup.sh --with-knowledge-base          # Python env, IAM role, Cognito, guardrail, knowledge base
 ```
 
 ### 2. Load the knowledge base
@@ -171,18 +205,18 @@ aws s3 sync knowledge_base_docs/ \
   "s3://finance-advisor-kb-corpus-<account-id>-us-east-1/corpus/" \
   --exclude evaluation_set.json --region us-east-1
 
-python scripts/sync_knowledge_base.py      # PII scan, then ingestion
-python scripts/evaluate_knowledge_base.py  # accuracy and citation rate
+python scripts/sync_knowledge_base.py       # PII scan, then ingestion
+python scripts/evaluate_knowledge_base.py   # accuracy and citation rate
 ```
 
 ### 3. Deploy
 
 ```bash
 ./deploy.sh            # build the ARM64 image and deploy to AgentCore Runtime
-./deploy-frontend.sh   # build and publish the Next.js UI to Amplify
+./deploy-frontend.sh   # build and publish the chat UI to Amplify
 ```
 
-Show the login username (the password is in AWS Secrets Manager):
+The login password is stored in AWS Secrets Manager; show the username with:
 
 ```bash
 python3 -c "from utils import retrieve_credentials_from_secrets_manager as r; print(r()['username'])"
@@ -191,15 +225,15 @@ python3 -c "from utils import retrieve_credentials_from_secrets_manager as r; pr
 ### 4. Tear down
 
 ```bash
-./cleanup.sh   # deletes every AWS resource created by this project
+./cleanup.sh   # removes every AWS resource the project created
 ```
 
-### Run locally
+### Local development
 
 ```bash
 source .venv/bin/activate
-python -m main                      # agent server on :8080
-cd frontend && npm install && npm run dev -- -p 3001
+python -m main                                   # agent server on :8080
+cd frontend && npm install && npm run dev -- -p 3001     # chat UI on :3001
 ```
 
 ---
@@ -209,40 +243,56 @@ cd frontend && npm install && npm run dev -- -p 3001
 | Variable | Default | Purpose |
 |---|---|---|
 | `AGENTCORE_MEMORY_ID` | set by `deploy.sh` | AgentCore Memory resource |
-| `KNOWLEDGE_BASE_ID` | unset (tool returns a "not configured" message) | Bedrock Knowledge Base ID |
+| `KNOWLEDGE_BASE_ID` | unset — the tool replies "not configured" | Bedrock Knowledge Base ID |
 | `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD` | `0.4` (`deploy.sh` sets `0.59`) | Minimum retrieval score |
 | `KNOWLEDGE_BASE_MAX_RESULTS` | `5` | Passages returned per query |
 | `KNOWLEDGE_BASE_TIMEOUT_SECONDS` | `8` | Retrieval timeout |
 | `COGNITO_USERNAME` | generated | Login username created by `setup.sh` |
-| `DEBUG_ERRORS` | unset | Set to `1` to return error details (staging only) |
+| `DEBUG_ERRORS` | unset | `1` returns error details to the client (staging only) |
 
-Frontend settings live in `frontend/.env.local`, which `deploy.sh` generates. See [`frontend/.env.example`](frontend/.env.example) for the variables.
+Frontend settings live in `frontend/.env.local`, which `deploy.sh` generates; see [`frontend/.env.example`](frontend/.env.example).
 
 ---
 
 ## Testing and evaluation
 
 ```bash
-.venv/bin/python -m pytest -q              # 218 backend tests
-cd frontend && npm test                    # 29 frontend tests
-cd infra && npx jest                       # 5 CDK tests
-
-python scripts/evaluate_knowledge_base.py  # RAG accuracy and citation rate
-python scripts/verify_guardrail.py         # guardrail block / pass regression set
-python scripts/benchmark_runtime.py        # live latency, success rate and cost
+.venv/bin/python -m pytest -q               # 218 backend tests
+cd frontend && npm test                     # 29 frontend tests
+cd infra && npx jest                        # 5 CDK tests
 ```
+
+Against a deployed stack:
+
+| Script | Measures |
+|---|---|
+| `scripts/evaluate_knowledge_base.py` | RAG accuracy and citation rate on the evaluation set |
+| `scripts/verify_guardrail.py` | Guardrail block and pass behaviour on a fixed regression set |
+| `scripts/benchmark_runtime.py` | P50/P95 latency, time-to-first-token, success rate and per-query cost |
+
+GitHub Actions runs the backend, frontend and infrastructure suites on every push and pull request.
 
 ---
 
 ## Security
 
-- **Authentication:** Cognito JWT access tokens validated by the AgentCore `customJWTAuthorizer`.
-- **Secrets:** stored in AWS Secrets Manager. No credentials are committed to this repository.
-- **Least privilege:** knowledge-base access is granted only on the specific Knowledge Base ARN.
-- **Content safety:** Bedrock Guardrails plus an input sanitizer that runs before the model.
-- **Data handling:** retrieval logs record metrics only, never query or passage text, and a PII scan runs before ingestion.
+| Control | Implementation |
+|---|---|
+| Authentication | Cognito JWT access tokens validated by the AgentCore `customJWTAuthorizer` |
+| Secrets | AWS Secrets Manager; no credentials, account IDs or resource IDs in the repository |
+| Authorization | IAM roles; knowledge-base access granted only on the specific Knowledge Base ARN |
+| Content safety | Bedrock Guardrails and an input sanitizer that runs before the model |
+| Isolation | New agent instances per request; no shared conversation state |
+| Data handling | Retrieval logs record metrics only; a PII scan runs before ingestion |
 
-See [SECURITY.md](SECURITY.md) for the security model and how to report a vulnerability. Remaining hardening items are tracked in the roadmap.
+See [SECURITY.md](SECURITY.md) for the security model and how to report a vulnerability.
+
+### Known limitations
+
+- End-to-end latency (P50 14.2 s) is dominated by multi-agent tool calls and synchronous guardrail checks.
+- The 34-question evaluation set is small; expand it with real user questions before relying on the accuracy figure.
+- The memory `actor_id` is read from the request body; it should come from the JWT `sub` claim.
+- The default region is `us-east-1`. EU customers should deploy to an EU region for data residency.
 
 ---
 
@@ -250,49 +300,76 @@ See [SECURITY.md](SECURITY.md) for the security model and how to report a vulner
 
 | Task | How |
 |---|---|
-| **Deploy a new version** | `./deploy.sh` builds a new ARM64 image in CodeBuild, pushes it to ECR and updates the AgentCore runtime to a new version. |
-| **Roll back** | Redeploy the previous ECR image to the runtime; every release is a separate image. |
-| **Update knowledge** | Upload documents to the corpus bucket and run `scripts/sync_knowledge_base.py`; no code change or redeploy needed. |
-| **Change guardrail policy** | Edit `utils/guardrail.py`, apply it, then run `scripts/verify_guardrail.py` to confirm block and pass behaviour. |
-| **Monitor** | Runtime logs and OpenTelemetry traces in Amazon CloudWatch; retrieval metrics (passage count, top score, latency) are logged per request. |
-| **Measure cost and latency** | `scripts/benchmark_runtime.py` reports P50/P95 latency, success rate and per-query token cost. |
-| **Tear down** | `./cleanup.sh` removes every AWS resource the project created. |
+| Release a new version | `./deploy.sh` builds a new ARM64 image, pushes it to ECR and updates the AgentCore runtime |
+| Roll back | Redeploy the previous ECR image; every release is a separate image |
+| Update knowledge | Upload documents to the corpus bucket and run `scripts/sync_knowledge_base.py`; no redeploy needed |
+| Change guardrail policy | Edit `utils/guardrail.py`, apply it, then run `scripts/verify_guardrail.py` |
+| Monitor | Runtime logs and OpenTelemetry traces in Amazon CloudWatch; per-request retrieval metrics |
+| Tear down | `./cleanup.sh` |
+
+---
+
+## Repository structure
+
+<details>
+<summary>Show layout</summary>
+
+```
+.
+├── main.py                        # AgentCore entrypoint: sanitizer, tools, streaming
+├── request_factory.py             # Per-request orchestrator, memory, reasoning filter
+├── budget_agent.py                # Budget specialist (Pydantic FinancialReport)
+├── financial_analysis_agent.py    # Investment specialist (yfinance)
+├── knowledge_base.py              # RAG retrieval tool with citations and fallbacks
+├── input_sanitizer.py             # Prompt-injection and length checks
+├── config.py                      # Region config and startup validation
+├── utils/                         # Cognito setup, guardrail config, formatting
+├── knowledge_base_docs/           # Synthetic corpus and evaluation set
+├── scripts/                       # Provisioning, sync, evaluation, benchmark, guardrail checks
+├── tests/                         # pytest suite (unit and property-based)
+├── frontend/                      # Next.js chat UI
+├── infra/                         # AWS CDK stack and constructs
+├── docs/                          # Architecture diagram
+├── .github/                       # CI, Dependabot, CODEOWNERS, issue and PR templates
+├── images/                        # Diagrams used by the notebooks
+├── AWS_*.ipynb                    # Walkthrough: single agent → multi-agent → deployment → cleanup
+├── Dockerfile                     # ARM64 runtime image (uv, OpenTelemetry)
+└── setup.sh · deploy.sh · deploy-frontend.sh · cleanup.sh
+```
+
+</details>
 
 ---
 
 ## Roadmap
 
-Production hardening backlog:
-
-
-- [ ] Derive the memory `actor_id` from the JWT `sub` claim instead of the request body
-- [ ] Add a guardrail sensitive-information (PII) filter and publish numbered guardrail versions
-- [ ] Replace managed policies on the runtime role with the scoped CDK IAM role
-- [ ] CloudFront and WAF in front of Amplify, with rate limiting
+- [ ] Derive the memory `actor_id` from the JWT `sub` claim
+- [ ] Guardrail PII filter and numbered guardrail versions
+- [ ] Scoped CDK IAM role in place of managed policies on the runtime role
+- [ ] CloudFront and AWS WAF in front of the UI, with rate limiting
 - [ ] Event-driven knowledge-base sync (S3 → EventBridge → Lambda) with PDF-aware PII scanning
-- [ ] CodePipeline with test, evaluation and guardrail gates before each release
-- [ ] Async guardrail streaming to cut time-to-first-token by ~55%
-- [ ] Langfuse tracing over OpenTelemetry, CloudTrail, GuardDuty and customer-managed KMS keys
+- [ ] CodePipeline with test, evaluation and guardrail gates before release
+- [ ] Async guardrail streaming (~55% faster time-to-first-token in testing)
+- [ ] Langfuse tracing, CloudTrail, GuardDuty and customer-managed KMS keys
 - [ ] EU-region deployment option for GDPR data residency
 
 ---
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and checks, and [CHANGELOG.md](CHANGELOG.md) for release history.
-
----
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and required checks, and [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Author
 
 **Vinay Shinde** — Generative AI Engineer
-
 Designed, built and deployed the agents, RAG pipeline, guardrails, infrastructure and evaluation tooling in this repository.
 
-- GitHub: [@vinayshinde-ai](https://github.com/vinayshinde-ai)
-
----
+[![GitHub](https://img.shields.io/badge/GitHub-vinayshinde--ai-181717?logo=github)](https://github.com/vinayshinde-ai)
 
 ## License
 
 Released under the [MIT License](LICENSE).
+
+## Acknowledgements
+
+Built with [Strands Agents](https://strandsagents.com/), [Amazon Bedrock AgentCore](https://aws.amazon.com/bedrock/agentcore/) and the [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/).
