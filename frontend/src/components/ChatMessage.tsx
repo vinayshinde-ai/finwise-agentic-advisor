@@ -1,5 +1,6 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
+import gfm from "remark-gfm";
 import type { ChatMessage as ChatMessageType } from "../lib/agent";
 import { sanitizeHtml } from "../lib/sanitizer";
 import { BRAND } from "../lib/brand";
@@ -44,7 +45,7 @@ export default function ChatMessage({ message }: ChatMessageProps) {
             <p style={{ whiteSpace: "pre-wrap" }}>{message.content}</p>
           ) : (
             <div className="markdown">
-              <ReactMarkdown>{sanitizeHtml(message.content || "")}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={[gfm]}>{sanitizeHtml(message.content || "")}</ReactMarkdown>
             </div>
           )}
         </div>

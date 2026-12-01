@@ -296,7 +296,8 @@ button { font: inherit; }
 .markdown code { font-family: var(--mono); font-size: .85em; background: var(--line-2); padding: .15rem .4rem; border-radius: 6px; }
 .markdown pre { background: var(--navy-900); color: #E6ECF7; padding: .9rem 1rem; border-radius: var(--radius); overflow-x: auto; margin: .8rem 0; }
 .markdown pre code { background: none; padding: 0; color: inherit; }
-.markdown table { width: 100%; border-collapse: separate; border-spacing: 0; margin: .9rem 0; font-size: .88rem; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: block; overflow-x: auto; }
+.markdown { overflow-x: auto; }
+.markdown table { width: 100%; border-collapse: separate; border-spacing: 0; margin: .9rem 0; font-size: .88rem; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .markdown th, .markdown td { padding: .55rem .8rem; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .markdown th { background: var(--canvas); font-weight: 650; color: var(--ink-2); }
 .markdown tr:last-child td { border-bottom: none; }
