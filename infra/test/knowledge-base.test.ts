@@ -1,6 +1,23 @@
 import * as cdk from "aws-cdk-lib";
 import { Template, Match } from "aws-cdk-lib/assertions";
 import { ProductionHardeningStack } from "../lib/production-hardening-stack";
+import { KnowledgeBaseConstruct } from "../lib/knowledge-base-construct";
+
+function synthConstruct(
+  extra: Partial<ConstructorParameters<typeof KnowledgeBaseConstruct>[2]> = {}
+): Template {
+  const app = new cdk.App();
+  const stack = new cdk.Stack(app, "KbOnly", {
+    env: { region: "us-east-1", account: "123456789012" },
+  });
+  new KnowledgeBaseConstruct(stack, "Kb", {
+    environment: "staging",
+    region: "us-east-1",
+    accountId: "123456789012",
+    ...extra,
+  });
+  return Template.fromStack(stack);
+}
 
 function synth(): Template {
   const app = new cdk.App();
@@ -20,15 +37,9 @@ function synth(): Template {
 describe("us-east-1 stack with Knowledge Base", () => {
   const template = synth();
 
-  test("S3 vector index is 1024-dim float32 cosine", () => {
-    template.hasResourceProperties("AWS::S3Vectors::Index", {
-      DataType: "float32",
-      Dimension: 1024,
-      DistanceMetric: "cosine",
-    });
-  });
-
-  test("Knowledge Base uses S3_VECTORS and Titan V2", () => {
+  test("default vector store is OpenSearch Serverless, not S3 Vectors", () => {
+    template.resourceCountIs("AWS::OpenSearchServerless::Collection", 1);
+    template.resourceCountIs("AWS::S3Vectors::Index", 0);
     template.hasResourceProperties("AWS::Bedrock::KnowledgeBase", {
       KnowledgeBaseConfiguration: {
         Type: "VECTOR",
@@ -37,7 +48,7 @@ describe("us-east-1 stack with Knowledge Base", () => {
             "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0",
         },
       },
-      StorageConfiguration: { Type: "S3_VECTORS" },
+      StorageConfiguration: { Type: "OPENSEARCH_SERVERLESS" },
     });
   });
 
@@ -86,5 +97,140 @@ describe("us-east-1 stack with Knowledge Base", () => {
     }
     expect(json).not.toContain("eu-north-1");
     expect(json).not.toContain("eu.amazon");
+  });
+});
+
+describe("OpenSearch Serverless vector store (default)", () => {
+  const template = synthConstruct();
+
+  test("collection is VECTORSEARCH with standby replicas enabled", () => {
+    template.hasResourceProperties("AWS::OpenSearchServerless::Collection", {
+      Name: "finance-advisor-kb-staging",
+      Type: "VECTORSEARCH",
+      StandbyReplicas: "ENABLED",
+    });
+  });
+
+  test("standby replicas can be disabled for dev", () => {
+    synthConstruct({ aossStandbyReplicas: "DISABLED" }).hasResourceProperties(
+      "AWS::OpenSearchServerless::Collection",
+      { StandbyReplicas: "DISABLED" }
+    );
+  });
+
+  test("encryption policy uses an AWS owned key, network policy covers the collection", () => {
+    const policies = Object.values(
+      template.findResources("AWS::OpenSearchServerless::SecurityPolicy")
+    ) as any[];
+    const byType = (t: string) => policies.find((p) => p.Properties.Type === t);
+    expect(JSON.parse(byType("encryption").Properties.Policy).AWSOwnedKey).toBe(true);
+    const net = JSON.parse(byType("network").Properties.Policy);
+    expect(net[0].Rules[0]).toEqual({
+      ResourceType: "collection",
+      Resource: ["collection/finance-advisor-kb-staging"],
+    });
+  });
+
+  test("data access policy grants the KB role index permissions", () => {
+    template.hasResourceProperties("AWS::OpenSearchServerless::AccessPolicy", {
+      Type: "data",
+    });
+    const json = JSON.stringify(template.toJSON());
+    expect(json).toContain("aoss:CreateIndex");
+    expect(json).toContain("aoss:WriteDocument");
+    expect(json).toContain("KnowledgeBaseServiceRole");
+  });
+
+  test("k-NN index uses faiss HNSW l2, 1024 dims and the Bedrock field names", () => {
+    template.hasResourceProperties("AWS::OpenSearchServerless::Index", {
+      IndexName: "finance-advisor-kb-index",
+      Settings: { Index: { Knn: true } },
+      Mappings: {
+        Properties: {
+          "bedrock-knowledge-base-default-vector": {
+            Type: "knn_vector",
+            Dimension: 1024,
+            Method: {
+              Name: "hnsw",
+              Engine: "faiss",
+              SpaceType: "l2",
+            },
+          },
+          AMAZON_BEDROCK_TEXT_CHUNK: { Type: "text", Index: true },
+          AMAZON_BEDROCK_METADATA: { Type: "text", Index: false },
+        },
+      },
+    });
+  });
+
+  test("KB role gets aoss:APIAccessAll on the collection ARN only", () => {
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: "aoss:APIAccessAll",
+            Resource: { "Fn::GetAtt": [Match.stringLikeRegexp("AossCollection"), "Arn"] },
+          }),
+        ]),
+      },
+    });
+    expect(JSON.stringify(template.toJSON())).not.toContain("s3vectors:QueryVectors");
+  });
+
+  test("Knowledge Base maps the three Bedrock fields and keeps hierarchical chunking", () => {
+    template.hasResourceProperties("AWS::Bedrock::KnowledgeBase", {
+      StorageConfiguration: {
+        Type: "OPENSEARCH_SERVERLESS",
+        OpensearchServerlessConfiguration: {
+          VectorIndexName: "finance-advisor-kb-index",
+          FieldMapping: {
+            VectorField: "bedrock-knowledge-base-default-vector",
+            TextField: "AMAZON_BEDROCK_TEXT_CHUNK",
+            MetadataField: "AMAZON_BEDROCK_METADATA",
+          },
+        },
+      },
+    });
+    template.hasResourceProperties("AWS::Bedrock::DataSource", {
+      VectorIngestionConfiguration: {
+        ChunkingConfiguration: { ChunkingStrategy: "HIERARCHICAL" },
+      },
+    });
+  });
+
+  test("rejects an invalid standby setting", () => {
+    expect(() => synthConstruct({ aossStandbyReplicas: "MAYBE" as any })).toThrow(/aossStandbyReplicas/);
+  });
+});
+
+describe("S3 Vectors fallback vector store", () => {
+  const template = synthConstruct({ vectorStore: "S3_VECTORS" });
+
+  test("S3 vector index is 1024-dim float32 cosine and no AOSS resources exist", () => {
+    template.hasResourceProperties("AWS::S3Vectors::Index", {
+      DataType: "float32",
+      Dimension: 1024,
+      DistanceMetric: "cosine",
+    });
+    template.resourceCountIs("AWS::OpenSearchServerless::Collection", 0);
+    template.resourceCountIs("AWS::OpenSearchServerless::Index", 0);
+  });
+
+  test("Knowledge Base uses S3_VECTORS and Titan V2", () => {
+    template.hasResourceProperties("AWS::Bedrock::KnowledgeBase", {
+      KnowledgeBaseConfiguration: {
+        VectorKnowledgeBaseConfiguration: {
+          EmbeddingModelArn:
+            "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0",
+        },
+      },
+      StorageConfiguration: { Type: "S3_VECTORS" },
+    });
+  });
+
+  test("KB role has s3vectors access and no aoss permission", () => {
+    const json = JSON.stringify(template.toJSON());
+    expect(json).toContain("s3vectors:QueryVectors");
+    expect(json).not.toContain("aoss:APIAccessAll");
   });
 });

@@ -329,6 +329,53 @@ for label, fn in (
         print(f'  ⚠️  Could not delete {label}: {e}')
 " || echo "  ⚠️  Vector store cleanup skipped"
 
+    # 11b2: OpenSearch Serverless: collection (its k-NN index is deleted with
+    # it), then the encryption, network and data access policies. The Knowledge
+    # Base is already deleted above. Collection deletion is asynchronous and the
+    # policies cannot be removed while the collection still uses them, so wait
+    # for it to disappear first. All sub-steps tolerate missing resources.
+    REGION="$REGION" python3 -c "
+import os, time, boto3
+from botocore.exceptions import ClientError
+c = boto3.client('opensearchserverless', region_name=os.environ['REGION'])
+name = 'finance-advisor-kb'
+def find():
+    d = c.batch_get_collection(names=[name])['collectionDetails']
+    return d[0] if d else None
+try:
+    col = find()
+    if col:
+        if col['status'] != 'DELETING':
+            c.delete_collection(id=col['id'])
+            print(f'  Deleting OpenSearch Serverless collection: {name}')
+        for _ in range(60):
+            if not find():
+                print('  ✓ Collection (and its index) deleted')
+                break
+            time.sleep(10)
+        else:
+            print('  ⚠️  Collection still deleting; policy deletion may fail, re-run cleanup later')
+    else:
+        print('  No OpenSearch Serverless collection found')
+except Exception as e:
+    print(f'  ⚠️  Could not delete collection: {e}')
+for label, fn in (
+    ('encryption policy', lambda: c.delete_security_policy(name='finance-advisor-kb-enc', type='encryption')),
+    ('network policy', lambda: c.delete_security_policy(name='finance-advisor-kb-net', type='network')),
+    ('data access policy', lambda: c.delete_access_policy(name='finance-advisor-kb-data', type='data')),
+):
+    try:
+        fn()
+        print(f'  ✓ Deleted OpenSearch Serverless {label}')
+    except ClientError as e:
+        if e.response['Error']['Code'] == 'ResourceNotFoundException':
+            print(f'  No OpenSearch Serverless {label} found')
+        else:
+            print(f'  ⚠️  Could not delete {label}: {e}')
+    except Exception as e:
+        print(f'  ⚠️  Could not delete {label}: {e}')
+" || echo "  ⚠️  OpenSearch Serverless cleanup skipped"
+
     # 11c: empty and delete the corpus bucket (only the exact project bucket)
     if aws s3api head-bucket --bucket "$KB_CORPUS_BUCKET" --region "$REGION" &>/dev/null; then
         echo "  Emptying and deleting bucket: $KB_CORPUS_BUCKET"

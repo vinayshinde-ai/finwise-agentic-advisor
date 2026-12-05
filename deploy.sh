@@ -121,6 +121,16 @@ else
 fi
 export KNOWLEDGE_BASE_ID KNOWLEDGE_BASE_RELEVANCE_THRESHOLD
 
+# Hybrid search needs OpenSearch Serverless; S3 Vectors only supports semantic search.
+# Default KNOWLEDGE_BASE_SEARCH_TYPE to HYBRID only when .knowledge_base.env says so.
+if [ -z "${KNOWLEDGE_BASE_SEARCH_TYPE:-}" ] && [ -f "$PROJECT_DIR/.knowledge_base.env" ]; then
+  KB_VECTOR_STORE_VALUE=$(grep '^KNOWLEDGE_BASE_VECTOR_STORE=' "$PROJECT_DIR/.knowledge_base.env" | head -n1 | cut -d= -f2- | tr -d "\"' ")
+  if [ "$KB_VECTOR_STORE_VALUE" = "OPENSEARCH_SERVERLESS" ]; then
+    KNOWLEDGE_BASE_SEARCH_TYPE="HYBRID"
+  fi
+fi
+export KNOWLEDGE_BASE_SEARCH_TYPE="${KNOWLEDGE_BASE_SEARCH_TYPE:-}"
+
 # Cognito identifiers for the inbound JWT authorizer. The browser sends a Cognito
 # ACCESS token (Authorization: Bearer <accessToken>) whose `client_id` claim is the
 # app CLIENT id. AgentCore's customJWTAuthorizer validates that `client_id` claim
@@ -235,7 +245,10 @@ env_vars = {
 env_vars['KNOWLEDGE_BASE_RELEVANCE_THRESHOLD'] = os.environ['KNOWLEDGE_BASE_RELEVANCE_THRESHOLD']
 if os.environ.get('KNOWLEDGE_BASE_ID'):
     env_vars['KNOWLEDGE_BASE_ID'] = os.environ['KNOWLEDGE_BASE_ID']
-    for opt in ('KNOWLEDGE_BASE_MAX_RESULTS', 'KNOWLEDGE_BASE_TIMEOUT_SECONDS'):
+    for opt in ('KNOWLEDGE_BASE_MAX_RESULTS', 'KNOWLEDGE_BASE_TIMEOUT_SECONDS',
+                'KNOWLEDGE_BASE_SEARCH_TYPE', 'KNOWLEDGE_BASE_RERANK_MODEL_ARN',
+                'KNOWLEDGE_BASE_CANDIDATE_RESULTS', 'KNOWLEDGE_BASE_RERANK_THRESHOLD',
+                'KNOWLEDGE_BASE_METADATA_FILTER'):
         if os.environ.get(opt):
             env_vars[opt] = os.environ[opt]
 result = runtime.launch(env_vars=env_vars)

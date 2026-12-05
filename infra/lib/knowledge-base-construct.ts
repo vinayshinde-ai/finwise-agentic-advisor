@@ -3,6 +3,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as s3vectors from "aws-cdk-lib/aws-s3vectors";
 import * as bedrock from "aws-cdk-lib/aws-bedrock";
+import * as aoss from "aws-cdk-lib/aws-opensearchserverless";
 import { Construct } from "constructs";
 
 /**
@@ -21,7 +22,35 @@ export interface KnowledgeBaseConstructProps {
   childMaxTokens?: number;
   /** Hierarchical chunking: overlap tokens between consecutive chunks (default 60). */
   chunkOverlapTokens?: number;
+  /**
+   * Vector store backing the Knowledge Base. Default OPENSEARCH_SERVERLESS
+   * (production default, billed per OCU-hour). S3_VECTORS is the cheaper
+   * fallback.
+   */
+  vectorStore?: VectorStoreType;
+  /**
+   * OpenSearch Serverless only: ENABLED (default, production, runs standby
+   * replicas across AZs) or DISABLED (dev/test, roughly half the minimum cost).
+   */
+  aossStandbyReplicas?: "ENABLED" | "DISABLED";
+  /**
+   * OpenSearch Serverless only: IAM principal ARNs allowed to create the
+   * vector index (the principal CloudFormation uses to deploy). Defaults to
+   * the account root, which AOSS data access policies accept to mean "IAM
+   * identities in this account"; their IAM permissions still apply. Narrow
+   * this to the deploy role in production.
+   */
+  aossIndexAdminPrincipalArns?: string[];
 }
+
+export type VectorStoreType = "OPENSEARCH_SERVERLESS" | "S3_VECTORS";
+export const DEFAULT_VECTOR_STORE: VectorStoreType = "OPENSEARCH_SERVERLESS";
+
+/** Field names Bedrock writes to; must match scripts/provision_knowledge_base.sh. */
+export const AOSS_VECTOR_FIELD = "bedrock-knowledge-base-default-vector";
+export const AOSS_TEXT_FIELD = "AMAZON_BEDROCK_TEXT_CHUNK";
+export const AOSS_METADATA_FIELD = "AMAZON_BEDROCK_METADATA";
+export const AOSS_INDEX_NAME = "finance-advisor-kb-index";
 
 /** Defaults match scripts/provision_knowledge_base.sh. */
 export const DEFAULT_PARENT_MAX_TOKENS = 1500;
@@ -37,14 +66,19 @@ function assertIntInRange(name: string, value: number, min: number, max: number)
 
 /*
  * ---------------------------------------------------------------------------
- * Bedrock Knowledge Base (RAG) on Amazon S3 Vectors.
+ * Bedrock Knowledge Base (RAG) on OpenSearch Serverless (default) or
+ * Amazon S3 Vectors (vectorStore: "S3_VECTORS").
  *
  * CDK equivalent of scripts/provision_knowledge_base.sh:
  *   1. Corpus bucket (SSE-S3, block public access, enforce SSL)
- *   2. S3 vector bucket + index (1024-dim, float32, cosine)
+ *   2. Vector store, one of:
+ *        S3_VECTORS: S3 vector bucket + index (1024-dim, float32, cosine)
+ *        OPENSEARCH_SERVERLESS: encryption + network + data access policies,
+ *          a VECTORSEARCH collection and a faiss/HNSW k-NN index (1024-dim, l2)
  *   3. KB service role (read-only corpus, InvokeModel on Titan V2 only,
- *      s3vectors actions scoped to the one index)
- *   4. Knowledge Base (type VECTOR, S3_VECTORS storage, Titan Text Embeddings V2)
+ *      s3vectors actions on the one index, or aoss:APIAccessAll on the one
+ *      collection)
+ *   4. Knowledge Base (type VECTOR, Titan Text Embeddings V2)
  *   5. S3 data source over the "corpus/" prefix, HIERARCHICAL chunking
  *      (parent 1500 / child 300 / overlap 60 tokens by default). Bedrock cannot
  *      change chunking on an existing data source, so changing these values
@@ -54,6 +88,14 @@ function assertIntInRange(name: string, value: number, min: number, max: number)
  * these (aws-s3vectors CfnVectorBucket/CfnIndex and aws-bedrock
  * CfnKnowledgeBase/CfnDataSource), so no raw CfnResource or custom resource
  * is needed. L1 is used (not L2) because no L2 exists for S3 Vectors.
+ *
+ * AOSS index creation: the installed aws-cdk-lib (2.262.x) ships
+ * aws_opensearchserverless.CfnIndex (AWS::OpenSearchServerless::Index), so
+ * the k-NN index is a native resource and no SigV4 custom-resource Lambda is
+ * needed. CloudFormation creates it with the deploying principal's
+ * credentials, which therefore must be listed in the data access policy
+ * (aossIndexAdminPrincipalArns). CfnIndex is not verified against a live
+ * deployment here (no AWS resources are created by the tests).
  *
  * Differences from the script, deliberate:
  *   - Resource names include the environment so staging and production can
@@ -111,31 +153,42 @@ export class KnowledgeBaseConstruct extends Construct {
       autoDeleteObjects: !isProd,
     });
 
-    // 2. S3 vector bucket and index
-    const vectorBucket = new s3vectors.CfnVectorBucket(this, "VectorBucket", {
-      vectorBucketName: `finance-advisor-kb-vectors-${environment}-${accountId}`,
-    });
-    vectorBucket.applyRemovalPolicy(removalPolicy);
+    const vectorStore = props.vectorStore ?? DEFAULT_VECTOR_STORE;
+    if (vectorStore !== "OPENSEARCH_SERVERLESS" && vectorStore !== "S3_VECTORS") {
+      throw new Error(`vectorStore must be OPENSEARCH_SERVERLESS or S3_VECTORS (got ${vectorStore})`);
+    }
+    const useAoss = vectorStore === "OPENSEARCH_SERVERLESS";
+    const standbyReplicas = props.aossStandbyReplicas ?? "ENABLED";
+    if (standbyReplicas !== "ENABLED" && standbyReplicas !== "DISABLED") {
+      throw new Error(`aossStandbyReplicas must be ENABLED or DISABLED (got ${standbyReplicas})`);
+    }
 
-    const vectorIndex = new s3vectors.CfnIndex(this, "VectorIndex", {
-      vectorBucketArn: vectorBucket.attrVectorBucketArn,
-      indexName: "finance-advisor-kb-index",
-      dataType: "float32",
-      dimension: embeddingDimensions,
-      distanceMetric: "cosine",
-      // Bedrock stores chunk text/metadata as vector metadata; keep these
-      // non-filterable to stay under the filterable-metadata size limit.
-      metadataConfiguration: {
-        nonFilterableMetadataKeys: [
-          "AMAZON_BEDROCK_TEXT",
-          "AMAZON_BEDROCK_METADATA",
+    // The KB service role is created first (inline policy added below) so the
+    // AOSS data access policy can name it as a principal.
+    const roleStatements: iam.PolicyStatement[] = [
+      new iam.PolicyStatement({
+        sid: "CorpusBucketReadOnly",
+        effect: iam.Effect.ALLOW,
+        actions: ["s3:ListBucket", "s3:GetObject"],
+        resources: [
+          this.corpusBucket.bucketArn,
+          this.corpusBucket.arnForObjects("*"),
         ],
-      },
-    });
-    vectorIndex.applyRemovalPolicy(removalPolicy);
+        conditions: {
+          StringEquals: { "aws:ResourceAccount": accountId },
+        },
+      }),
+      new iam.PolicyStatement({
+        sid: "InvokeTitanEmbedV2Only",
+        effect: iam.Effect.ALLOW,
+        actions: ["bedrock:InvokeModel"],
+        resources: [embeddingModelArn],
+      }),
+    ];
 
-    // 3. Knowledge Base service role (inline policy so the role is usable
-    // as soon as it exists, avoiding a race with KB creation).
+    let storageConfiguration: bedrock.CfnKnowledgeBase.StorageConfigurationProperty;
+    let indexDependency: Construct | undefined;
+
     this.serviceRole = new iam.Role(this, "KnowledgeBaseServiceRole", {
       roleName: `FinanceAdvisorKnowledgeBaseRole-${environment}-${region}`,
       description: `Bedrock Knowledge Base service role (finance advisor, ${environment})`,
@@ -147,43 +200,180 @@ export class KnowledgeBaseConstruct extends Construct {
           },
         },
       }),
-      inlinePolicies: {
-        KnowledgeBaseAccess: new iam.PolicyDocument({
-          statements: [
-            new iam.PolicyStatement({
-              sid: "CorpusBucketReadOnly",
-              effect: iam.Effect.ALLOW,
-              actions: ["s3:ListBucket", "s3:GetObject"],
-              resources: [
-                this.corpusBucket.bucketArn,
-                this.corpusBucket.arnForObjects("*"),
-              ],
-              conditions: {
-                StringEquals: { "aws:ResourceAccount": accountId },
-              },
-            }),
-            new iam.PolicyStatement({
-              sid: "InvokeTitanEmbedV2Only",
-              effect: iam.Effect.ALLOW,
-              actions: ["bedrock:InvokeModel"],
-              resources: [embeddingModelArn],
-            }),
-            new iam.PolicyStatement({
-              sid: "VectorIndexAccess",
-              effect: iam.Effect.ALLOW,
-              actions: [
-                "s3vectors:GetIndex",
-                "s3vectors:PutVectors",
-                "s3vectors:GetVectors",
-                "s3vectors:DeleteVectors",
-                "s3vectors:QueryVectors",
-              ],
-              resources: [vectorIndex.attrIndexArn],
-            }),
-          ],
-        }),
-      },
     });
+
+    if (useAoss) {
+      // 2a. OpenSearch Serverless: policies, collection, index
+      const collectionName = `finance-advisor-kb-${environment}`;
+      const stack = cdk.Stack.of(this);
+
+      const encryptionPolicy = new aoss.CfnSecurityPolicy(this, "AossEncryptionPolicy", {
+        name: `fa-kb-${environment}-enc`,
+        type: "encryption",
+        policy: JSON.stringify({
+          Rules: [{ ResourceType: "collection", Resource: [`collection/${collectionName}`] }],
+          AWSOwnedKey: true,
+        }),
+      });
+      // Public collection endpoint, protected by SigV4 + the data access
+      // policy. Needed so the deploying principal can create the index.
+      const networkPolicy = new aoss.CfnSecurityPolicy(this, "AossNetworkPolicy", {
+        name: `fa-kb-${environment}-net`,
+        type: "network",
+        policy: JSON.stringify([
+          {
+            Rules: [{ ResourceType: "collection", Resource: [`collection/${collectionName}`] }],
+            AllowFromPublic: true,
+          },
+        ]),
+      });
+
+      const collection = new aoss.CfnCollection(this, "AossCollection", {
+        name: collectionName,
+        type: "VECTORSEARCH",
+        standbyReplicas,
+        description: "Finance advisor knowledge base vectors",
+      });
+      collection.node.addDependency(encryptionPolicy);
+      collection.node.addDependency(networkPolicy);
+      collection.applyRemovalPolicy(removalPolicy);
+
+      const aossPermissions = [
+        "aoss:CreateIndex",
+        "aoss:DescribeIndex",
+        "aoss:UpdateIndex",
+        "aoss:DeleteIndex",
+        "aoss:ReadDocument",
+        "aoss:WriteDocument",
+      ];
+      const indexAdmins = props.aossIndexAdminPrincipalArns ?? [`arn:aws:iam::${accountId}:root`];
+      const accessPolicy = new aoss.CfnAccessPolicy(this, "AossAccessPolicy", {
+        name: `fa-kb-${environment}-data`,
+        type: "data",
+        policy: stack.toJsonString([
+          {
+            Rules: [
+              {
+                ResourceType: "index",
+                Resource: [`index/${collectionName}/*`],
+                Permission: aossPermissions,
+              },
+              {
+                ResourceType: "collection",
+                Resource: [`collection/${collectionName}`],
+                Permission: [
+                  "aoss:CreateCollectionItems",
+                  "aoss:DescribeCollectionItems",
+                  "aoss:UpdateCollectionItems",
+                ],
+              },
+            ],
+            Principal: [this.serviceRole.roleArn, ...indexAdmins],
+          },
+        ]),
+      });
+
+      // faiss + HNSW + l2 for float vectors, as documented for Bedrock KBs.
+      // The metadata field is text with index:false (not searchable).
+      const index = new aoss.CfnIndex(this, "AossVectorIndex", {
+        collectionEndpoint: collection.attrCollectionEndpoint,
+        indexName: AOSS_INDEX_NAME,
+        settings: { index: { knn: true } },
+        mappings: {
+          properties: {
+            [AOSS_VECTOR_FIELD]: {
+              type: "knn_vector",
+              dimension: embeddingDimensions,
+              method: {
+                name: "hnsw",
+                engine: "faiss",
+                spaceType: "l2",
+                parameters: { efConstruction: 128, m: 24 },
+              },
+            },
+            [AOSS_TEXT_FIELD]: { type: "text", index: true },
+            [AOSS_METADATA_FIELD]: { type: "text", index: false },
+          },
+        },
+      });
+      index.node.addDependency(accessPolicy);
+      index.node.addDependency(collection);
+      index.applyRemovalPolicy(removalPolicy);
+      indexDependency = index;
+
+      roleStatements.push(
+        new iam.PolicyStatement({
+          sid: "CollectionApiAccess",
+          effect: iam.Effect.ALLOW,
+          actions: ["aoss:APIAccessAll"],
+          resources: [collection.attrArn],
+        })
+      );
+
+      storageConfiguration = {
+        type: "OPENSEARCH_SERVERLESS",
+        opensearchServerlessConfiguration: {
+          collectionArn: collection.attrArn,
+          vectorIndexName: AOSS_INDEX_NAME,
+          fieldMapping: {
+            vectorField: AOSS_VECTOR_FIELD,
+            textField: AOSS_TEXT_FIELD,
+            metadataField: AOSS_METADATA_FIELD,
+          },
+        },
+      };
+    } else {
+      // 2b. S3 vector bucket and index
+      const vectorBucket = new s3vectors.CfnVectorBucket(this, "VectorBucket", {
+        vectorBucketName: `finance-advisor-kb-vectors-${environment}-${accountId}`,
+      });
+      vectorBucket.applyRemovalPolicy(removalPolicy);
+
+      const vectorIndex = new s3vectors.CfnIndex(this, "VectorIndex", {
+        vectorBucketArn: vectorBucket.attrVectorBucketArn,
+        indexName: "finance-advisor-kb-index",
+        dataType: "float32",
+        dimension: embeddingDimensions,
+        distanceMetric: "cosine",
+        // Bedrock stores chunk text/metadata as vector metadata; keep these
+        // non-filterable to stay under the filterable-metadata size limit.
+        metadataConfiguration: {
+          nonFilterableMetadataKeys: [
+            "AMAZON_BEDROCK_TEXT",
+            "AMAZON_BEDROCK_METADATA",
+          ],
+        },
+      });
+      vectorIndex.applyRemovalPolicy(removalPolicy);
+
+      roleStatements.push(
+        new iam.PolicyStatement({
+          sid: "VectorIndexAccess",
+          effect: iam.Effect.ALLOW,
+          actions: [
+            "s3vectors:GetIndex",
+            "s3vectors:PutVectors",
+            "s3vectors:GetVectors",
+            "s3vectors:DeleteVectors",
+            "s3vectors:QueryVectors",
+          ],
+          resources: [vectorIndex.attrIndexArn],
+        })
+      );
+      storageConfiguration = {
+        type: "S3_VECTORS",
+        s3VectorsConfiguration: { indexArn: vectorIndex.attrIndexArn },
+      };
+    }
+
+    // 3. Knowledge Base service role policy. A separate Policy (not inline on
+    // the role) lets the role exist first so the AOSS data access policy can
+    // reference it, while the policy references the collection ARN.
+    const rolePolicy = new iam.Policy(this, "KnowledgeBaseAccess", {
+      policyName: "KnowledgeBaseAccess",
+      statements: roleStatements,
+    });
+    rolePolicy.attachToRole(this.serviceRole);
 
     // 4. Knowledge Base
     const knowledgeBase = new bedrock.CfnKnowledgeBase(this, "KnowledgeBase", {
@@ -203,12 +393,13 @@ export class KnowledgeBaseConstruct extends Construct {
           },
         },
       },
-      storageConfiguration: {
-        type: "S3_VECTORS",
-        s3VectorsConfiguration: { indexArn: vectorIndex.attrIndexArn },
-      },
+      storageConfiguration,
     });
     knowledgeBase.node.addDependency(this.serviceRole);
+    knowledgeBase.node.addDependency(rolePolicy);
+    if (indexDependency) {
+      knowledgeBase.node.addDependency(indexDependency);
+    }
 
     // 5. S3 data source
     const dataSource = new bedrock.CfnDataSource(this, "DataSource", {
