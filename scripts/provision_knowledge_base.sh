@@ -4,21 +4,23 @@
 # ============================================================================
 # Idempotently creates, in us-east-1:
 #   1. Corpus_Bucket        S3 bucket (SSE-S3, block public access) for documents
-#   2. Vector store (KB_VECTOR_STORE, default OPENSEARCH_SERVERLESS):
-#        OPENSEARCH_SERVERLESS  encryption + network + data access policies,
-#                               a VECTORSEARCH collection "finance-advisor-kb"
-#                               and a faiss/HNSW k-NN index (1024-dim, l2),
-#                               created with a SigV4-signed PUT. BILLED HOURLY.
+#   2. Vector store (KB_VECTOR_STORE, default S3_VECTORS):
 #        S3_VECTORS             S3 vector bucket + index (1024-dim, float32,
-#                               cosine). Cheaper fallback.
+#                               cosine). The deployed, measured default.
+#        OPENSEARCH_SERVERLESS  OPT-IN scale-up path: encryption + network + data
+#                               access policies, a VECTORSEARCH collection
+#                               "finance-advisor-kb" and a faiss/HNSW k-NN index
+#                               (1024-dim, l2), created with a SigV4-signed PUT.
+#                               BILLED HOURLY.
 #   3. KB service role      read-only on Corpus_Bucket, invoke Titan V2 only,
 #                           plus aoss:APIAccessAll on the one collection
 #                           (AOSS) or s3vectors access on the one index
-#   4. Bedrock Knowledge Base (OPENSEARCH_SERVERLESS or S3_VECTORS storage,
+#   4. Bedrock Knowledge Base (S3_VECTORS or OPENSEARCH_SERVERLESS storage,
 #                           Titan Text Embeddings V2)
 #   5. S3 data source       over the Corpus_Bucket "corpus/" prefix, with
-#                           HIERARCHICAL chunking (parent 1500 / child 300 /
-#                           overlap 60 tokens) unless overridden
+#                           FIXED_SIZE chunking (300 tokens, 20% overlap) by
+#                           default; HIERARCHICAL (parent 1500 / child 300 /
+#                           overlap 60 tokens) is opt-in
 #
 # Writes KNOWLEDGE_BASE_ID and KNOWLEDGE_BASE_DATA_SOURCE_ID to
 # .knowledge_base.env (git-ignored) and prints them.
@@ -29,7 +31,7 @@
 #   ./setup.sh --with-knowledge-base                  # same, as part of setup
 #
 # Vector store (optional environment overrides, validated before anything runs):
-#   KB_VECTOR_STORE            OPENSEARCH_SERVERLESS (default) | S3_VECTORS
+#   KB_VECTOR_STORE            S3_VECTORS (default) | OPENSEARCH_SERVERLESS (opt-in)
 #   KB_AOSS_STANDBY_REPLICAS   ENABLED (default, production) | DISABLED (dev,
 #                              lower minimum OCUs, no multi-AZ standby)
 #   A Knowledge Base cannot change its vector store after creation. If one
@@ -37,7 +39,9 @@
 #   anything billed.
 #
 # Chunking (optional environment overrides, validated before anything runs):
-#   KB_CHUNKING_STRATEGY       HIERARCHICAL (default) | FIXED_SIZE (300 tokens, 20% overlap)
+#   KB_CHUNKING_STRATEGY       FIXED_SIZE (default; 300 tokens, 20% overlap, set
+#                              explicitly so it is deterministic) | HIERARCHICAL (opt-in)
+#   The next three apply only when KB_CHUNKING_STRATEGY=HIERARCHICAL:
 #   KB_PARENT_MAX_TOKENS       default 1500 (1-8192, must exceed child)
 #   KB_CHILD_MAX_TOKENS        default 300  (1-8192)
 #   KB_CHUNK_OVERLAP_TOKENS    default 60   (>=1, must be below child)
@@ -103,7 +107,7 @@ ENV_FILE="$PROJECT_DIR/.knowledge_base.env"
 # Ranges come from the bedrock-agent service model: level maxTokens 1-8192,
 # overlapTokens >= 1, FIXED_SIZE overlapPercentage 1-99.
 # ----------------------------------------------------------------------------
-KB_CHUNKING_STRATEGY="${KB_CHUNKING_STRATEGY:-HIERARCHICAL}"
+KB_CHUNKING_STRATEGY="${KB_CHUNKING_STRATEGY:-FIXED_SIZE}"
 KB_PARENT_MAX_TOKENS="${KB_PARENT_MAX_TOKENS:-1500}"
 KB_CHILD_MAX_TOKENS="${KB_CHILD_MAX_TOKENS:-300}"
 KB_CHUNK_OVERLAP_TOKENS="${KB_CHUNK_OVERLAP_TOKENS:-60}"
@@ -155,7 +159,7 @@ esac
 # ----------------------------------------------------------------------------
 # Vector store configuration (validated up front, before any AWS call)
 # ----------------------------------------------------------------------------
-KB_VECTOR_STORE="${KB_VECTOR_STORE:-OPENSEARCH_SERVERLESS}"
+KB_VECTOR_STORE="${KB_VECTOR_STORE:-S3_VECTORS}"
 KB_AOSS_STANDBY_REPLICAS="${KB_AOSS_STANDBY_REPLICAS:-ENABLED}"
 case "$KB_VECTOR_STORE" in
     OPENSEARCH_SERVERLESS|S3_VECTORS) ;;
@@ -165,6 +169,11 @@ case "$KB_AOSS_STANDBY_REPLICAS" in
     ENABLED|DISABLED) ;;
     *) echo "❌ KB_AOSS_STANDBY_REPLICAS must be ENABLED or DISABLED (got '$KB_AOSS_STANDBY_REPLICAS')"; exit 1 ;;
 esac
+
+if [ "$KB_VECTOR_STORE" = "S3_VECTORS" ] && [ "$KB_CHUNKING_STRATEGY" = "HIERARCHICAL" ]; then
+    echo "⚠️  HIERARCHICAL chunking is opt-in and AWS does not recommend it with an S3 vector bucket"
+    echo "   (parent chunks count toward the per-vector metadata size limit)."
+fi
 
 echo "============================================"
 echo "  Knowledge Base Provisioning"

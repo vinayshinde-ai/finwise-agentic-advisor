@@ -37,9 +37,9 @@ function synth(): Template {
 describe("us-east-1 stack with Knowledge Base", () => {
   const template = synth();
 
-  test("default vector store is OpenSearch Serverless, not S3 Vectors", () => {
-    template.resourceCountIs("AWS::OpenSearchServerless::Collection", 1);
-    template.resourceCountIs("AWS::S3Vectors::Index", 0);
+  test("default vector store is S3 Vectors, not OpenSearch Serverless", () => {
+    template.resourceCountIs("AWS::OpenSearchServerless::Collection", 0);
+    template.resourceCountIs("AWS::S3Vectors::Index", 1);
     template.hasResourceProperties("AWS::Bedrock::KnowledgeBase", {
       KnowledgeBaseConfiguration: {
         Type: "VECTOR",
@@ -48,7 +48,7 @@ describe("us-east-1 stack with Knowledge Base", () => {
             "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0",
         },
       },
-      StorageConfiguration: { Type: "OPENSEARCH_SERVERLESS" },
+      StorageConfiguration: { Type: "S3_VECTORS" },
     });
   });
 
@@ -60,18 +60,16 @@ describe("us-east-1 stack with Knowledge Base", () => {
     });
   });
 
-  test("data source uses HIERARCHICAL chunking 1500/300 with 60 overlap", () => {
+  test("data source defaults to FIXED_SIZE chunking, 300 tokens, 20% overlap", () => {
     template.hasResourceProperties("AWS::Bedrock::DataSource", {
       VectorIngestionConfiguration: {
         ChunkingConfiguration: {
-          ChunkingStrategy: "HIERARCHICAL",
-          HierarchicalChunkingConfiguration: {
-            LevelConfigurations: [{ MaxTokens: 1500 }, { MaxTokens: 300 }],
-            OverlapTokens: 60,
-          },
+          ChunkingStrategy: "FIXED_SIZE",
+          FixedSizeChunkingConfiguration: { MaxTokens: 300, OverlapPercentage: 20 },
         },
       },
     });
+    expect(JSON.stringify(template.toJSON())).not.toContain("HierarchicalChunkingConfiguration");
   });
 
   test("runtime role gets bedrock:Retrieve on the KB ARN only", () => {
@@ -100,8 +98,8 @@ describe("us-east-1 stack with Knowledge Base", () => {
   });
 });
 
-describe("OpenSearch Serverless vector store (default)", () => {
-  const template = synthConstruct();
+describe("OpenSearch Serverless vector store (opt-in)", () => {
+  const template = synthConstruct({ vectorStore: "OPENSEARCH_SERVERLESS" });
 
   test("collection is VECTORSEARCH with standby replicas enabled", () => {
     template.hasResourceProperties("AWS::OpenSearchServerless::Collection", {
@@ -112,7 +110,7 @@ describe("OpenSearch Serverless vector store (default)", () => {
   });
 
   test("standby replicas can be disabled for dev", () => {
-    synthConstruct({ aossStandbyReplicas: "DISABLED" }).hasResourceProperties(
+    synthConstruct({ vectorStore: "OPENSEARCH_SERVERLESS", aossStandbyReplicas: "DISABLED" }).hasResourceProperties(
       "AWS::OpenSearchServerless::Collection",
       { StandbyReplicas: "DISABLED" }
     );
@@ -177,7 +175,7 @@ describe("OpenSearch Serverless vector store (default)", () => {
     expect(JSON.stringify(template.toJSON())).not.toContain("s3vectors:QueryVectors");
   });
 
-  test("Knowledge Base maps the three Bedrock fields and keeps hierarchical chunking", () => {
+  test("Knowledge Base maps the three Bedrock fields and chunking stays FIXED_SIZE by default", () => {
     template.hasResourceProperties("AWS::Bedrock::KnowledgeBase", {
       StorageConfiguration: {
         Type: "OPENSEARCH_SERVERLESS",
@@ -193,18 +191,20 @@ describe("OpenSearch Serverless vector store (default)", () => {
     });
     template.hasResourceProperties("AWS::Bedrock::DataSource", {
       VectorIngestionConfiguration: {
-        ChunkingConfiguration: { ChunkingStrategy: "HIERARCHICAL" },
+        ChunkingConfiguration: { ChunkingStrategy: "FIXED_SIZE" },
       },
     });
   });
 
   test("rejects an invalid standby setting", () => {
-    expect(() => synthConstruct({ aossStandbyReplicas: "MAYBE" as any })).toThrow(/aossStandbyReplicas/);
+    expect(() =>
+      synthConstruct({ vectorStore: "OPENSEARCH_SERVERLESS", aossStandbyReplicas: "MAYBE" as any })
+    ).toThrow(/aossStandbyReplicas/);
   });
 });
 
-describe("S3 Vectors fallback vector store", () => {
-  const template = synthConstruct({ vectorStore: "S3_VECTORS" });
+describe("S3 Vectors vector store (default)", () => {
+  const template = synthConstruct();
 
   test("S3 vector index is 1024-dim float32 cosine and no AOSS resources exist", () => {
     template.hasResourceProperties("AWS::S3Vectors::Index", {
@@ -232,5 +232,63 @@ describe("S3 Vectors fallback vector store", () => {
     const json = JSON.stringify(template.toJSON());
     expect(json).toContain("s3vectors:QueryVectors");
     expect(json).not.toContain("aoss:APIAccessAll");
+  });
+});
+
+describe("Chunking strategy (HIERARCHICAL is opt-in)", () => {
+  test("HIERARCHICAL uses parent 1500 / child 300 with 60 overlap by default", () => {
+    synthConstruct({ chunkingStrategy: "HIERARCHICAL" }).hasResourceProperties(
+      "AWS::Bedrock::DataSource",
+      {
+        VectorIngestionConfiguration: {
+          ChunkingConfiguration: {
+            ChunkingStrategy: "HIERARCHICAL",
+            HierarchicalChunkingConfiguration: {
+              LevelConfigurations: [{ MaxTokens: 1500 }, { MaxTokens: 300 }],
+              OverlapTokens: 60,
+            },
+          },
+        },
+      }
+    );
+  });
+
+  test("HIERARCHICAL values can be overridden and are validated", () => {
+    synthConstruct({
+      chunkingStrategy: "HIERARCHICAL",
+      parentMaxTokens: 2000,
+      childMaxTokens: 400,
+      chunkOverlapTokens: 80,
+    }).hasResourceProperties("AWS::Bedrock::DataSource", {
+      VectorIngestionConfiguration: {
+        ChunkingConfiguration: {
+          HierarchicalChunkingConfiguration: {
+            LevelConfigurations: [{ MaxTokens: 2000 }, { MaxTokens: 400 }],
+            OverlapTokens: 80,
+          },
+        },
+      },
+    });
+    expect(() =>
+      synthConstruct({ chunkingStrategy: "HIERARCHICAL", parentMaxTokens: 200 })
+    ).toThrow(/parentMaxTokens/);
+  });
+
+  test("FIXED_SIZE values can be overridden and are validated", () => {
+    synthConstruct({ fixedSizeMaxTokens: 512, fixedSizeOverlapPercentage: 10 }).hasResourceProperties(
+      "AWS::Bedrock::DataSource",
+      {
+        VectorIngestionConfiguration: {
+          ChunkingConfiguration: {
+            FixedSizeChunkingConfiguration: { MaxTokens: 512, OverlapPercentage: 10 },
+          },
+        },
+      }
+    );
+    expect(() => synthConstruct({ fixedSizeOverlapPercentage: 100 })).toThrow(/fixedSizeOverlapPercentage/);
+  });
+
+  test("rejects an unknown chunking strategy", () => {
+    expect(() => synthConstruct({ chunkingStrategy: "SEMANTIC" as any })).toThrow(/chunkingStrategy/);
   });
 });

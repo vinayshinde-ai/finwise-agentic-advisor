@@ -16,20 +16,30 @@ export interface KnowledgeBaseConstructProps {
   region: string;
   /** AWS account ID for resource naming and ARN construction */
   accountId: string;
-  /** Hierarchical chunking: parent chunk max tokens (default 1500). */
+  /**
+   * Chunking strategy. Default FIXED_SIZE (300 tokens, 20% overlap), the
+   * deployed and measured configuration. HIERARCHICAL is opt-in (and AWS does
+   * not recommend it with S3 Vectors).
+   */
+  chunkingStrategy?: ChunkingStrategyType;
+  /** Fixed-size chunking: max tokens per chunk (default 300). */
+  fixedSizeMaxTokens?: number;
+  /** Fixed-size chunking: overlap percentage between chunks (default 20). */
+  fixedSizeOverlapPercentage?: number;
+  /** Hierarchical chunking (opt-in): parent chunk max tokens (default 1500). */
   parentMaxTokens?: number;
-  /** Hierarchical chunking: child chunk max tokens (default 300). */
+  /** Hierarchical chunking (opt-in): child chunk max tokens (default 300). */
   childMaxTokens?: number;
-  /** Hierarchical chunking: overlap tokens between consecutive chunks (default 60). */
+  /** Hierarchical chunking (opt-in): overlap tokens between consecutive chunks (default 60). */
   chunkOverlapTokens?: number;
   /**
-   * Vector store backing the Knowledge Base. Default OPENSEARCH_SERVERLESS
-   * (production default, billed per OCU-hour). S3_VECTORS is the cheaper
-   * fallback.
+   * Vector store backing the Knowledge Base. Default S3_VECTORS (the deployed,
+   * measured configuration). OPENSEARCH_SERVERLESS is the opt-in scale-up path
+   * (billed per OCU-hour).
    */
   vectorStore?: VectorStoreType;
   /**
-   * OpenSearch Serverless only: ENABLED (default, production, runs standby
+   * OpenSearch Serverless only (opt-in): ENABLED (default, runs standby
    * replicas across AZs) or DISABLED (dev/test, roughly half the minimum cost).
    */
   aossStandbyReplicas?: "ENABLED" | "DISABLED";
@@ -44,7 +54,13 @@ export interface KnowledgeBaseConstructProps {
 }
 
 export type VectorStoreType = "OPENSEARCH_SERVERLESS" | "S3_VECTORS";
-export const DEFAULT_VECTOR_STORE: VectorStoreType = "OPENSEARCH_SERVERLESS";
+export const DEFAULT_VECTOR_STORE: VectorStoreType = "S3_VECTORS";
+
+export type ChunkingStrategyType = "FIXED_SIZE" | "HIERARCHICAL";
+export const DEFAULT_CHUNKING_STRATEGY: ChunkingStrategyType = "FIXED_SIZE";
+/** Fixed-size defaults match scripts/provision_knowledge_base.sh. */
+export const DEFAULT_FIXED_SIZE_MAX_TOKENS = 300;
+export const DEFAULT_FIXED_SIZE_OVERLAP_PERCENTAGE = 20;
 
 /** Field names Bedrock writes to; must match scripts/provision_knowledge_base.sh. */
 export const AOSS_VECTOR_FIELD = "bedrock-knowledge-base-default-vector";
@@ -52,7 +68,7 @@ export const AOSS_TEXT_FIELD = "AMAZON_BEDROCK_TEXT_CHUNK";
 export const AOSS_METADATA_FIELD = "AMAZON_BEDROCK_METADATA";
 export const AOSS_INDEX_NAME = "finance-advisor-kb-index";
 
-/** Defaults match scripts/provision_knowledge_base.sh. */
+/** Hierarchical (opt-in) defaults match scripts/provision_knowledge_base.sh. */
 export const DEFAULT_PARENT_MAX_TOKENS = 1500;
 export const DEFAULT_CHILD_MAX_TOKENS = 300;
 export const DEFAULT_CHUNK_OVERLAP_TOKENS = 60;
@@ -66,8 +82,8 @@ function assertIntInRange(name: string, value: number, min: number, max: number)
 
 /*
  * ---------------------------------------------------------------------------
- * Bedrock Knowledge Base (RAG) on OpenSearch Serverless (default) or
- * Amazon S3 Vectors (vectorStore: "S3_VECTORS").
+ * Bedrock Knowledge Base (RAG) on Amazon S3 Vectors (default) or
+ * OpenSearch Serverless (opt-in, vectorStore: "OPENSEARCH_SERVERLESS").
  *
  * CDK equivalent of scripts/provision_knowledge_base.sh:
  *   1. Corpus bucket (SSE-S3, block public access, enforce SSL)
@@ -79,8 +95,9 @@ function assertIntInRange(name: string, value: number, min: number, max: number)
  *      s3vectors actions on the one index, or aoss:APIAccessAll on the one
  *      collection)
  *   4. Knowledge Base (type VECTOR, Titan Text Embeddings V2)
- *   5. S3 data source over the "corpus/" prefix, HIERARCHICAL chunking
- *      (parent 1500 / child 300 / overlap 60 tokens by default). Bedrock cannot
+ *   5. S3 data source over the "corpus/" prefix, FIXED_SIZE chunking
+ *      (300 tokens, 20% overlap by default; HIERARCHICAL with parent 1500 /
+ *      child 300 / overlap 60 tokens is opt-in). Bedrock cannot
  *      change chunking on an existing data source, so changing these values
  *      replaces the data source and requires re-ingesting the corpus.
  *
@@ -121,17 +138,29 @@ export class KnowledgeBaseConstruct extends Construct {
     super(scope, id);
 
     const { environment, region, accountId } = props;
+    const chunkingStrategy = props.chunkingStrategy ?? DEFAULT_CHUNKING_STRATEGY;
+    if (chunkingStrategy !== "FIXED_SIZE" && chunkingStrategy !== "HIERARCHICAL") {
+      throw new Error(`chunkingStrategy must be FIXED_SIZE or HIERARCHICAL (got ${chunkingStrategy})`);
+    }
+    const fixedSizeMaxTokens = props.fixedSizeMaxTokens ?? DEFAULT_FIXED_SIZE_MAX_TOKENS;
+    const fixedSizeOverlapPercentage =
+      props.fixedSizeOverlapPercentage ?? DEFAULT_FIXED_SIZE_OVERLAP_PERCENTAGE;
     const parentMaxTokens = props.parentMaxTokens ?? DEFAULT_PARENT_MAX_TOKENS;
     const childMaxTokens = props.childMaxTokens ?? DEFAULT_CHILD_MAX_TOKENS;
     const chunkOverlapTokens = props.chunkOverlapTokens ?? DEFAULT_CHUNK_OVERLAP_TOKENS;
-    assertIntInRange("parentMaxTokens", parentMaxTokens, 1, MAX_LEVEL_TOKENS);
-    assertIntInRange("childMaxTokens", childMaxTokens, 1, MAX_LEVEL_TOKENS);
-    assertIntInRange("chunkOverlapTokens", chunkOverlapTokens, 1, MAX_LEVEL_TOKENS);
-    if (parentMaxTokens <= childMaxTokens) {
-      throw new Error("parentMaxTokens must be greater than childMaxTokens");
-    }
-    if (chunkOverlapTokens >= childMaxTokens) {
-      throw new Error("chunkOverlapTokens must be less than childMaxTokens");
+    if (chunkingStrategy === "FIXED_SIZE") {
+      assertIntInRange("fixedSizeMaxTokens", fixedSizeMaxTokens, 1, MAX_LEVEL_TOKENS);
+      assertIntInRange("fixedSizeOverlapPercentage", fixedSizeOverlapPercentage, 1, 99);
+    } else {
+      assertIntInRange("parentMaxTokens", parentMaxTokens, 1, MAX_LEVEL_TOKENS);
+      assertIntInRange("childMaxTokens", childMaxTokens, 1, MAX_LEVEL_TOKENS);
+      assertIntInRange("chunkOverlapTokens", chunkOverlapTokens, 1, MAX_LEVEL_TOKENS);
+      if (parentMaxTokens <= childMaxTokens) {
+        throw new Error("parentMaxTokens must be greater than childMaxTokens");
+      }
+      if (chunkOverlapTokens >= childMaxTokens) {
+        throw new Error("chunkOverlapTokens must be less than childMaxTokens");
+      }
     }
     const isProd = environment === "production";
     const removalPolicy = isProd
@@ -418,19 +447,28 @@ export class KnowledgeBaseConstruct extends Construct {
       // RETAIN: deleting the data source never touches the vector index, so
       // teardown order (data source -> KB -> index) cannot fail.
       dataDeletionPolicy: "RETAIN",
-      // Search on small child chunks, return the larger parent section.
       vectorIngestionConfiguration: {
-        chunkingConfiguration: {
-          chunkingStrategy: "HIERARCHICAL",
-          hierarchicalChunkingConfiguration: {
-            // Parent first, then child.
-            levelConfigurations: [
-              { maxTokens: parentMaxTokens },
-              { maxTokens: childMaxTokens },
-            ],
-            overlapTokens: chunkOverlapTokens,
-          },
-        },
+        chunkingConfiguration:
+          chunkingStrategy === "FIXED_SIZE"
+            ? {
+                chunkingStrategy: "FIXED_SIZE",
+                fixedSizeChunkingConfiguration: {
+                  maxTokens: fixedSizeMaxTokens,
+                  overlapPercentage: fixedSizeOverlapPercentage,
+                },
+              }
+            : {
+                // Opt-in: search on small child chunks, return the larger parent.
+                chunkingStrategy: "HIERARCHICAL",
+                hierarchicalChunkingConfiguration: {
+                  // Parent first, then child.
+                  levelConfigurations: [
+                    { maxTokens: parentMaxTokens },
+                    { maxTokens: childMaxTokens },
+                  ],
+                  overlapTokens: chunkOverlapTokens,
+                },
+              },
       },
     });
 

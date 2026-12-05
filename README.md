@@ -11,7 +11,7 @@
 [![Agents](https://img.shields.io/badge/Agents-Strands%20SDK-232F3E?style=flat-square)](https://strandsagents.com/)
 [![UI](https://img.shields.io/badge/Frontend-Next.js-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![IaC](https://img.shields.io/badge/IaC-AWS%20CDK-3178C6?style=flat-square&logo=typescript&logoColor=white)](infra/)
-[![Tests](https://img.shields.io/badge/Tests-252%20Passed-success?style=flat-square&logo=pytest&logoColor=white)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-291%20Passed-success?style=flat-square&logo=pytest&logoColor=white)](tests/)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
 <br/>
@@ -104,7 +104,7 @@ The platform uses the **"agents as tools"** pattern: one supervisor keeps routin
 | **Supervisor Orchestrator** | `us.amazon.nova-pro-v1:0` | Intent routing, multi-agent coordination and response synthesis | Unified answer, cited sources, next steps |
 | **Budget Planning Agent** | `us.amazon.nova-pro-v1:0` | 50/30/20 budgeting, spending analysis and chart generation | Pydantic `FinancialReport`: categories, recommendations, health score (1–10) |
 | **Financial Analysis Agent** | `us.amazon.nova-pro-v1:0` | Live stock research, risk-based portfolios and multi-stock comparison | Price, 52-week range, performance, sector, allocations |
-| **Knowledge Base Tool** | Titan Text Embeddings V2 | Semantic retrieval over approved documents with a relevance threshold | Passages with document name and S3 source |
+| **Knowledge Base Tool** | Titan Text Embeddings V2 | Semantic retrieval over approved documents (Amazon S3 Vectors, fixed-size chunks) with a 0.59 relevance threshold | Passages with document name and S3 source |
 | **Bedrock Guardrails** | — | Prompt-attack, denied-topic and content filtering on every model call | Allow / block decision |
 
 **Example routing**
@@ -121,8 +121,8 @@ The platform uses the **"agents as tools"** pattern: one supervisor keeps routin
 
 ## ⚡ Key Engineering Innovations
 
-* **Grounded RAG with Citations**: Built on **Amazon Bedrock Knowledge Bases** with **Amazon OpenSearch Serverless** (hybrid keyword + vector search, optional Cohere Rerank 3.5) and **Titan Text Embeddings V2** (1024-dim). **Hierarchical chunking** (1500-token parents, 300-token children, 60 overlap) searches long, sectioned policy documents on small child chunks for precision and returns the parent section, so the model sees the full clause and its conditions. Relevance-threshold tuning (0.59, measured on the earlier S3 Vectors store with default chunking) separates in-corpus matches (≥ 0.619) from off-topic queries (≤ 0.559), raising answer accuracy from **88.2% to 100%** with a **100% citation rate**.
-* **Staged Vector Store Strategy**: Evaluated **OpenSearch Serverless**, **Aurora pgvector** and **S3 Vectors**. The proof of concept ran on S3 Vectors to avoid a fixed compute floor; production defaults to OpenSearch Serverless for hybrid search, richer metadata filtering and scale, with S3 Vectors kept as a one-setting fallback (`KB_VECTOR_STORE=S3_VECTORS`).
+* **Grounded RAG with Citations**: Built on **Amazon Bedrock Knowledge Bases** with **Amazon S3 Vectors**, **Titan Text Embeddings V2** (1024-dim, cosine) and Bedrock's default fixed-size chunking (about 300 tokens). Retrieval is semantic (5 results, no reranking). Tuning the relevance threshold to 0.59 separates in-corpus matches (≥ 0.619) from off-topic queries (≤ 0.559), raising retrieval accuracy from **88.2% to 100%** on a 34-question set with a **100% citation rate**.
+* **Right-Sized Vector Store**: Evaluated **OpenSearch Serverless**, **Aurora pgvector** and **S3 Vectors**. For this corpus (24 short documents, about 3,400 words) S3 Vectors won on cost, accuracy and zero operations, with no fixed compute floor. OpenSearch Serverless is the designed scale-up path, built in and opt-in (`KB_VECTOR_STORE=OPENSEARCH_SERVERLESS`), and is not enabled in the deployed configuration.
 * **Single Guardrailed Generation Path**: Uses `Retrieve` rather than `RetrieveAndGenerate`, so all generation runs through one guardrail-protected orchestrator model with a single safety and IAM surface.
 * **Precision-Tuned Guardrails**: Rewrote the denied-topic policy following AWS best practices. Blocking stayed at **100% (12/12)** while false positives on legitimate stock and budget queries dropped from **3 to 0 (out of 30)**.
 * **Per-Request Agent Isolation**: Every request builds a fresh orchestrator and fresh sub-agents, which removed a cross-user conversation-history risk found during benchmarking.
@@ -138,7 +138,7 @@ Measured on a live deployment in `us-east-1`.
 
 | Metric | Before Optimization | After Optimization | Engineering Impact |
 | :--- | :---: | :---: | :---: |
-| **RAG Answer Accuracy** (34-question set) | 88.2% | 100% | **+11.8 pts** |
+| **RAG Retrieval Accuracy** (34-question set) | 88.2% | 100% | **+11.8 pts** |
 | **Off-Topic Queries Returning Citations** | 4 / 4 | 0 / 4 | **Zero ungrounded citations** |
 | **Guardrail False Positives** (30 legit queries) | 3 | 0 | **Zero wrongly blocked requests** |
 | **Prohibited Advice Blocked** | — | 12 / 12 | **100% policy enforcement** |
@@ -150,9 +150,10 @@ Measured on a live deployment in `us-east-1`.
 | Live benchmark success rate (40 requests, 5 categories) | **100%** |
 | End-to-end latency P50 / P95 | **14.2 s / 21.8 s** |
 | Knowledge-base retrieval latency | **~1.6 s** |
+| Knowledge-base citation rate / ingestion failures | **100% / 0** |
 | Model cost per query | **$0.003 – $0.008** (≈ $3–$8 per 1,000 queries) |
 | Unauthenticated requests rejected | **100% (HTTP 401)** |
-| Automated tests | **252** (218 Python · 29 frontend · 5 infrastructure) |
+| Automated tests | **291** (242 Python · 29 frontend · 20 infrastructure) |
 
 ---
 
@@ -160,7 +161,7 @@ Measured on a live deployment in `us-east-1`.
 
 * **AI & Orchestration**: Amazon Bedrock AgentCore Runtime, Strands Agents SDK, Bedrock Converse API
 * **Foundation Models**: Amazon Nova Pro (`us.amazon.nova-pro-v1:0`), Amazon Titan Text Embeddings V2
-* **Retrieval (RAG)**: Amazon Bedrock Knowledge Bases, Amazon OpenSearch Serverless (hybrid search), Cohere Rerank 3.5, Amazon S3 (S3 Vectors as fallback)
+* **Retrieval (RAG)**: Amazon Bedrock Knowledge Bases, Amazon S3 Vectors, Amazon S3. Built-in, opt-in scale-up options (not enabled in the deployed configuration): Amazon OpenSearch Serverless with hybrid search, Cohere Rerank 3.5, hierarchical chunking and metadata filters
 * **Memory & Safety**: AgentCore Memory, Amazon Bedrock Guardrails, custom input sanitizer
 * **Identity & Security**: Amazon Cognito (JWT authorizer), AWS IAM, AWS Secrets Manager
 * **Frontend & UI**: Next.js 12, React 18, TypeScript, SSE streaming, AWS Amplify Hosting
@@ -235,11 +236,11 @@ cd frontend && npm install && npm run dev -- -p 3001
 | `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD` | `0.4` (`deploy.sh` sets `0.59`) | Minimum retrieval score |
 | `KNOWLEDGE_BASE_MAX_RESULTS` | `5` | Passages returned per query |
 | `KNOWLEDGE_BASE_TIMEOUT_SECONDS` | `8` | Retrieval timeout |
-| `KNOWLEDGE_BASE_SEARCH_TYPE` | empty (Bedrock decides) | `HYBRID` or `SEMANTIC`. `HYBRID` needs OpenSearch Serverless; `deploy.sh` sets it only when `.knowledge_base.env` has `KNOWLEDGE_BASE_VECTOR_STORE=OPENSEARCH_SERVERLESS` |
-| `KNOWLEDGE_BASE_RERANK_MODEL_ARN` | empty (reranking off) | Bedrock reranker model ARN, for example `arn:aws:bedrock:us-east-1::foundation-model/cohere.rerank-v3-5:0` |
-| `KNOWLEDGE_BASE_CANDIDATE_RESULTS` | `20` | Passages retrieved before reranking (1-100) |
-| `KNOWLEDGE_BASE_RERANK_THRESHOLD` | `0.2` | Minimum score when reranking is on; replaces the relevance threshold |
-| `KNOWLEDGE_BASE_METADATA_FILTER` | empty (no filter) | JSON Bedrock retrieval filter, for example `{"equals":{"key":"category","value":"faq"}}`. Invalid JSON is ignored with a warning |
+| `KNOWLEDGE_BASE_SEARCH_TYPE` | empty (semantic on S3 Vectors) | Opt-in: `HYBRID` or `SEMANTIC`. `HYBRID` needs OpenSearch Serverless; `deploy.sh` sets it only when `.knowledge_base.env` has `KNOWLEDGE_BASE_VECTOR_STORE=OPENSEARCH_SERVERLESS` |
+| `KNOWLEDGE_BASE_RERANK_MODEL_ARN` | empty (reranking off) | Opt-in: Bedrock reranker model ARN, for example `arn:aws:bedrock:us-east-1::foundation-model/cohere.rerank-v3-5:0` |
+| `KNOWLEDGE_BASE_CANDIDATE_RESULTS` | `20` | Reranking only: passages retrieved before reranking (1-100) |
+| `KNOWLEDGE_BASE_RERANK_THRESHOLD` | `0.2` | Reranking only: minimum score when reranking is on; replaces the relevance threshold |
+| `KNOWLEDGE_BASE_METADATA_FILTER` | empty (no filter) | Opt-in: JSON Bedrock retrieval filter, for example `{"equals":{"key":"category","value":"faq"}}`. Invalid JSON is ignored with a warning |
 | `COGNITO_USERNAME` | generated | Login username created by `setup.sh` |
 | `DEBUG_ERRORS` | unset | `1` returns error details to the client (staging only) |
 
@@ -251,20 +252,24 @@ Frontend settings live in `frontend/.env.local`, generated by `deploy.sh`; see [
 
 ## 📦 Knowledge Base Pipeline
 
-Approved documents are uploaded to Amazon S3, scanned for PII, then embedded and indexed into the vector store (Amazon OpenSearch Serverless by default, S3 Vectors as a fallback). Knowledge updates go live without a code change or redeploy.
+Approved documents are uploaded to Amazon S3, scanned for PII, then embedded and indexed into the vector store (Amazon S3 Vectors by default). Knowledge updates go live without a code change or redeploy.
+
+**Deployed configuration:** S3 Vectors, Titan Text Embeddings V2 (1024-dim, cosine), Bedrock default fixed-size chunking (about 300 tokens), semantic Retrieve with 5 results and a 0.59 relevance threshold, no reranking, and a source citation on every passage. Measured on a 34-question set: retrieval accuracy rose from 88.2% to 100%, citation rate was 100%, retrieval took about 1.6 s, and ingestion had 0 failures. These figures measure whether the right source document is retrieved, not the correctness of the generated answer.
 
 ### Vector store
 
+S3 Vectors was chosen for this corpus (24 short documents, about 3,400 words) on cost, accuracy and zero operations: there is no cluster to size or patch and no hourly compute floor. OpenSearch Serverless is the designed scale-up path and is built in as an opt-in setting. It is not enabled in the deployed configuration.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `KB_VECTOR_STORE` | `OPENSEARCH_SERVERLESS` | `OPENSEARCH_SERVERLESS` (production default, supports hybrid search) or `S3_VECTORS` (cheaper fallback, semantic only) |
-| `KB_AOSS_STANDBY_REPLICAS` | `ENABLED` | `DISABLED` for dev/test to lower the minimum OCUs. Cannot be changed after the collection is created |
+| `KB_VECTOR_STORE` | `S3_VECTORS` | `S3_VECTORS` (deployed default, semantic search) or `OPENSEARCH_SERVERLESS` (opt-in scale-up, supports hybrid search) |
+| `KB_AOSS_STANDBY_REPLICAS` | `ENABLED` | OpenSearch Serverless only. `DISABLED` for dev/test to lower the minimum OCUs. Cannot be changed after the collection is created |
 
-For OpenSearch Serverless the script creates an encryption policy (AWS-owned key), a network policy (public endpoint, still protected by SigV4 and the data access policy), a data access policy for the Knowledge Base role and the current caller, the `finance-advisor-kb` VECTORSEARCH collection, and a k-NN index (faiss HNSW, 1024 dimensions, `l2`) with the Bedrock fields `bedrock-knowledge-base-default-vector`, `AMAZON_BEDROCK_TEXT_CHUNK` and `AMAZON_BEDROCK_METADATA`. The index is created with a SigV4-signed request, so there is no extra Python dependency. The chosen store is saved as `KNOWLEDGE_BASE_VECTOR_STORE` in `.knowledge_base.env`.
+**Opt-in scale-up (OpenSearch Serverless).** Consider it when the corpus grows into long, sectioned policy documents, when users search for exact identifiers (policy numbers, tickers, product codes), or when answers must be filtered per customer. With `KB_VECTOR_STORE=OPENSEARCH_SERVERLESS` the script creates an encryption policy (AWS-owned key), a network policy (public endpoint, still protected by SigV4 and the data access policy), a data access policy for the Knowledge Base role and the current caller, the `finance-advisor-kb` VECTORSEARCH collection, and a k-NN index (faiss HNSW, 1024 dimensions, `l2`) with the Bedrock fields `bedrock-knowledge-base-default-vector`, `AMAZON_BEDROCK_TEXT_CHUNK` and `AMAZON_BEDROCK_METADATA`. The index is created with a SigV4-signed request, so there is no extra Python dependency. The chosen store is saved as `KNOWLEDGE_BASE_VECTOR_STORE` in `.knowledge_base.env`.
 
-> **Cost:** an OpenSearch Serverless collection bills per OCU-hour while it exists, even when idle. Based on AWS documentation and re:Post answers (check the current pricing page): about 4 OCUs minimum with standby replicas (roughly $690/month in us-east-1 at $0.24 per OCU-hour), about 2 OCUs with `KB_AOSS_STANDBY_REPLICAS=DISABLED` (roughly $345/month). Run `./scripts/provision_knowledge_base.sh --dry-run` to preview, and `./cleanup.sh` to delete the collection and policies.
+> **Cost (OpenSearch Serverless only):** a collection bills per OCU-hour while it exists, even when idle. Based on AWS documentation and re:Post answers (check the current pricing page): about 4 OCUs minimum with standby replicas (roughly $690/month in us-east-1 at $0.24 per OCU-hour), about 2 OCUs with `KB_AOSS_STANDBY_REPLICAS=DISABLED` (roughly $345/month). Run `KB_VECTOR_STORE=OPENSEARCH_SERVERLESS ./scripts/provision_knowledge_base.sh --dry-run` to preview, and `./cleanup.sh` to delete the collection and policies.
 
-A Knowledge Base cannot change vector store after creation. If one already exists with a different store, the script stops before creating anything billed. The CDK construct (`infra/lib/knowledge-base-construct.ts`) takes the same choice as a `vectorStore` prop and creates the index natively with `CfnIndex`.
+A Knowledge Base cannot change vector store after creation. If one already exists with a different store, the script stops before creating anything billed. The CDK construct (`infra/lib/knowledge-base-construct.ts`) takes the same choice as a `vectorStore` prop (default `S3_VECTORS`) and creates the OpenSearch index natively with `CfnIndex`.
 
 ```bash
 # Provision the corpus bucket, vector store, Knowledge Base and data source
@@ -283,94 +288,32 @@ python scripts/sync_knowledge_base.py
 python scripts/evaluate_knowledge_base.py
 ```
 
-### Hybrid search, reranking and filters
+### Hybrid search, reranking and filters (opt-in)
 
-`knowledge_base_tool` calls the Retrieve API with optional settings, all driven by the environment variables above.
+These options are built into `knowledge_base_tool` and are **not enabled in the deployed configuration**, which uses semantic retrieval only (no search type, no reranker, no filter). Turn them on through the environment variables above when the corpus outgrows it: long sectioned policy documents, exact identifiers, or per-customer filtering.
 
 - **Hybrid search** (`KNOWLEDGE_BASE_SEARCH_TYPE=HYBRID`) combines keyword and vector matching, which helps with exact terms such as tickers and product names. It requires an OpenSearch Serverless vector store. If Retrieve rejects it, the tool retries once with `SEMANTIC` and logs the downgrade.
 - **Reranking** (`KNOWLEDGE_BASE_RERANK_MODEL_ARN`) retrieves `KNOWLEDGE_BASE_CANDIDATE_RESULTS` passages, reranks them, and returns the top `KNOWLEDGE_BASE_MAX_RESULTS`. In us-east-1 only Cohere Rerank 3.5 (`cohere.rerank-v3-5:0`) is available; Amazon Rerank 1.0 is not supported there ([supported models](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-supported.html)). If the reranked call fails, the tool retries once without reranking.
-- **Metadata filter** (`KNOWLEDGE_BASE_METADATA_FILTER`) restricts results by document metadata using the Bedrock filter operators (`equals`, `in`, `andAll`, and so on).
+- **Metadata filter** (`KNOWLEDGE_BASE_METADATA_FILTER`) restricts results by document metadata using the Bedrock filter operators (`equals`, `in`, `andAll`, and so on), for example to scope answers to one customer.
 
-Reranker scores use a different scale from vector similarity, so reranked results are checked against `KNOWLEDGE_BASE_RERANK_THRESHOLD`, not `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD`. The `0.59` relevance threshold and the `0.2` rerank threshold are starting points. Re-tune both with `python scripts/evaluate_knowledge_base.py` after moving to the new store.
+Reranker scores use a different scale from vector similarity, so reranked results are checked against `KNOWLEDGE_BASE_RERANK_THRESHOLD`, not `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD`. The `0.59` relevance threshold was tuned on the deployed S3 Vectors configuration; if you enable any option above, re-tune both thresholds with `python scripts/evaluate_knowledge_base.py`.
 
 ### Chunking
 
-The data source uses Bedrock **hierarchical chunking**. Documents are split into 1500-token parent chunks and 300-token child chunks with 60 tokens of overlap. Retrieval matches the small child chunks, which keeps search precise, then replaces each match with its parent chunk so the model receives the whole section, including the conditions and exceptions around a clause. Because child chunks are swapped for parents, a query can return fewer passages than `KNOWLEDGE_BASE_MAX_RESULTS`.
+The data source uses Bedrock **fixed-size chunking**: 300 tokens per chunk with 20% overlap. Bedrock's default chunking splits content into chunks of approximately 300 tokens and honors sentence boundaries ([AWS docs](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-chunking.html)). The provisioning script sets the values explicitly so the configuration is deterministic. This suits short documents such as glossary entries, FAQs and disclaimers.
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `KB_CHUNKING_STRATEGY` | `HIERARCHICAL` | `HIERARCHICAL`, or `FIXED_SIZE` (300 tokens, 20% overlap) as a fallback |
-| `KB_PARENT_MAX_TOKENS` | `1500` | Parent chunk size (1-8192, greater than child) |
-| `KB_CHILD_MAX_TOKENS` | `300` | Child chunk size (1-8192) |
-| `KB_CHUNK_OVERLAP_TOKENS` | `60` | Overlap between chunks (at least 1, below child size) |
+| `KB_CHUNKING_STRATEGY` | `FIXED_SIZE` | `FIXED_SIZE` (300 tokens, 20% overlap) or `HIERARCHICAL` (opt-in) |
+| `KB_PARENT_MAX_TOKENS` | `1500` | `HIERARCHICAL` only: parent chunk size (1-8192, greater than child) |
+| `KB_CHILD_MAX_TOKENS` | `300` | `HIERARCHICAL` only: child chunk size (1-8192) |
+| `KB_CHUNK_OVERLAP_TOKENS` | `60` | `HIERARCHICAL` only: overlap between chunks (at least 1, below child size) |
 
-The same defaults are optional props on the CDK construct (`parentMaxTokens`, `childMaxTokens`, `chunkOverlapTokens`).
+The CDK construct takes the same choice as a `chunkingStrategy` prop (default `FIXED_SIZE`, with optional `fixedSizeMaxTokens` and `fixedSizeOverlapPercentage`; `parentMaxTokens`, `childMaxTokens` and `chunkOverlapTokens` apply to `HIERARCHICAL`).
 
-Bedrock cannot change chunking on an existing data source. If `provision_knowledge_base.sh` finds a data source with different chunking, it prints a warning and changes nothing. To apply new settings, delete the data source, re-run the script to recreate it, then re-ingest with `scripts/sync_knowledge_base.py`.
+**Opt-in: hierarchical chunking.** Built in, not enabled in the deployed configuration. Use it for long, sectioned policy documents. Documents are split into 1500-token parent chunks and 300-token child chunks with 60 tokens of overlap. Retrieval matches the small child chunks, then replaces each match with its parent chunk so the model receives the whole section, including the conditions and exceptions around a clause. Because child chunks are swapped for parents, a query can return fewer passages than `KNOWLEDGE_BASE_MAX_RESULTS`. AWS documents hierarchical chunking as not recommended for S3 vector buckets, because large chunks can exceed the per-vector metadata size limit (over about 8000 tokens combined). At 1500 + 300 tokens the configuration stays under that, and the provisioning script prints a warning when it is combined with S3 Vectors.
 
-AWS documents hierarchical chunking as not recommended for S3 vector buckets because very large chunks can exceed the per-vector metadata size limit (over about 8000 tokens combined). At 1500 + 300 tokens the configuration stays well under that.
-
-> The 0.59 relevance threshold was tuned on the previous default chunking. After re-ingesting with hierarchical chunking, re-run `python scripts/evaluate_knowledge_base.py` and adjust `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD` if accuracy or off-topic rejection changed.
-
----
-
-## 🧪 Testing & Quality Assurance
-
-**252 automated tests** run on every push and pull request through GitHub Actions, covering agent routing, tool behaviour, retrieval fallbacks, guardrail configuration, stream filtering, agent isolation, frontend authentication and the CDK stack.
-
-```bash
-.venv/bin/python -m pytest -q        # 218 backend tests (unit + property-based)
-cd frontend && npm test              # 29 frontend tests
-cd infra && npx jest                 # 5 infrastructure tests
-```
-
-Evaluation against a deployed stack:
-
-| Script | Validates |
-| :--- | :--- |
-| `scripts/evaluate_knowledge_base.py` | RAG accuracy and citation rate |
-| `scripts/verify_guardrail.py` | Guardrail block and pass behaviour on a fixed regression set |
-| `scripts/benchmark_runtime.py` | P50/P95 latency, time-to-first-token, success rate and per-query cost |
-
----
-
-## ☁ Production Deployment
-
-Provision and deploy the full platform to AWS:
-
-```bash
-chmod +x setup.sh deploy.sh deploy-frontend.sh cleanup.sh scripts/*.sh
-
-export COGNITO_USERNAME=you@example.com   # optional
-./setup.sh --with-knowledge-base          # IAM role, Cognito, guardrail, knowledge base
-./deploy.sh                               # ARM64 image → ECR → AgentCore Runtime
-./deploy-frontend.sh                      # Next.js UI → AWS Amplify
-```
-
-| Operation | How |
-| :--- | :--- |
-| Release a new version | `./deploy.sh` builds a new image and updates the runtime to a new version |
-| Roll back | Redeploy the previous ECR image |
-| Update knowledge | Upload to the corpus bucket and run `scripts/sync_knowledge_base.py` |
-| Change guardrail policy | Edit `utils/guardrail.py`, apply it, then run `scripts/verify_guardrail.py` |
-| Monitor | OpenTelemetry traces and runtime logs in Amazon CloudWatch |
-| Tear down | `./cleanup.sh` removes every AWS resource the project created |
-
----
-
-## 🔐 Security & Responsible AI
-
-| Control | Implementation |
-| :--- | :--- |
-| Authentication | Cognito JWT access tokens validated by the AgentCore `customJWTAuthorizer` |
-| Secrets | AWS Secrets Manager; no credentials, account IDs or resource IDs in the repository |
-| Authorization | IAM roles; knowledge-base access scoped to the specific Knowledge Base ARN |
-| Content safety | Bedrock Guardrails (prompt attack, denied topics, content filters) and a 22-pattern input sanitizer |
-| Isolation | New agent instances per request; no shared conversation state |
-| Data handling | Retrieval logs record metrics only; PII scan before ingestion |
-| Determinism | Temperature 0.0 for consistent financial guidance |
-
-See [SECURITY.md](SECURITY.md) for the security model and vulnerability reporting.
+Bedrock cannot change chunking on an existing data source. If `provision_knowledge_base.sh` finds a data source with different chunking, it prints a warning and changes nothing. To apply new settings, delete the data source, re-run the script to recreate it, then re-ingest with `scripts/sync_knowledge_base.py`. The 0.59 threshold was tuned on the deployed fixed-size chunking, so re-run `python scripts/evaluate_knowledge_base.py` after switching to hierarchical.
 
 ---
 
@@ -380,6 +323,7 @@ See [SECURITY.md](SECURITY.md) for the security model and vulnerability reportin
 - [ ] Guardrail PII filter and numbered guardrail versions
 - [ ] Scoped CDK IAM role in place of managed policies on the runtime role
 - [ ] CloudFront and AWS WAF in front of the UI, with rate limiting
+- [ ] Move the knowledge base to OpenSearch Serverless with hybrid search, reranking and metadata filters (built-in, opt-in) if the corpus grows into long policy documents, exact-identifier search or per-customer filtering
 - [ ] Event-driven knowledge-base sync (S3 → EventBridge → Lambda) with PDF-aware PII scanning
 - [ ] CodePipeline with test, evaluation and guardrail gates before release
 - [ ] Async guardrail streaming in production (~55% faster time-to-first-token)
