@@ -49,6 +49,20 @@ describe("us-east-1 stack with Knowledge Base", () => {
     });
   });
 
+  test("data source uses HIERARCHICAL chunking 1500/300 with 60 overlap", () => {
+    template.hasResourceProperties("AWS::Bedrock::DataSource", {
+      VectorIngestionConfiguration: {
+        ChunkingConfiguration: {
+          ChunkingStrategy: "HIERARCHICAL",
+          HierarchicalChunkingConfiguration: {
+            LevelConfigurations: [{ MaxTokens: 1500 }, { MaxTokens: 300 }],
+            OverlapTokens: 60,
+          },
+        },
+      },
+    });
+  });
+
   test("runtime role gets bedrock:Retrieve on the KB ARN only", () => {
     template.hasResourceProperties("AWS::IAM::Policy", {
       PolicyDocument: {

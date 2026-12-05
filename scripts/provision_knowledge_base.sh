@@ -8,7 +8,9 @@
 #   3. KB service role      read-only on Corpus_Bucket, invoke Titan V2 only,
 #                           s3vectors access scoped to the one index
 #   4. Bedrock Knowledge Base (s3VectorsConfiguration, Titan Text Embeddings V2)
-#   5. S3 data source       over the Corpus_Bucket "corpus/" prefix
+#   5. S3 data source       over the Corpus_Bucket "corpus/" prefix, with
+#                           HIERARCHICAL chunking (parent 1500 / child 300 /
+#                           overlap 60 tokens) unless overridden
 #
 # Writes KNOWLEDGE_BASE_ID and KNOWLEDGE_BASE_DATA_SOURCE_ID to
 # .knowledge_base.env (git-ignored) and prints them.
@@ -18,7 +20,17 @@
 #   ./scripts/provision_knowledge_base.sh             # create resources (billed)
 #   ./setup.sh --with-knowledge-base                  # same, as part of setup
 #
+# Chunking (optional environment overrides, validated before anything runs):
+#   KB_CHUNKING_STRATEGY       HIERARCHICAL (default) | FIXED_SIZE (300 tokens, 20% overlap)
+#   KB_PARENT_MAX_TOKENS       default 1500 (1-8192, must exceed child)
+#   KB_CHILD_MAX_TOKENS        default 300  (1-8192)
+#   KB_CHUNK_OVERLAP_TOKENS    default 60   (>=1, must be below child)
+#
 # Notes:
+#   - Bedrock does not allow changing a data source's chunking after creation
+#     (UpdateDataSource rejects it). To change chunking on an existing data
+#     source, delete and recreate it, then re-ingest the corpus. This script
+#     only warns when the live chunking differs; it never recreates anything.
 #   - Bedrock data sources cannot exclude individual files. evaluation_set.json
 #     is kept out of the corpus by only ingesting the "corpus/" prefix. Upload with:
 #       aws s3 sync knowledge_base_docs/ s3://<Corpus_Bucket>/corpus/ \
@@ -56,6 +68,60 @@ KB_ROLE_NAME="FinanceAdvisorKnowledgeBaseRole-$REGION"
 CORPUS_PREFIX="corpus/"
 ENV_FILE="$PROJECT_DIR/.knowledge_base.env"
 
+# ----------------------------------------------------------------------------
+# Chunking configuration (validated up front, before any AWS call)
+# Ranges come from the bedrock-agent service model: level maxTokens 1-8192,
+# overlapTokens >= 1, FIXED_SIZE overlapPercentage 1-99.
+# ----------------------------------------------------------------------------
+KB_CHUNKING_STRATEGY="${KB_CHUNKING_STRATEGY:-HIERARCHICAL}"
+KB_PARENT_MAX_TOKENS="${KB_PARENT_MAX_TOKENS:-1500}"
+KB_CHILD_MAX_TOKENS="${KB_CHILD_MAX_TOKENS:-300}"
+KB_CHUNK_OVERLAP_TOKENS="${KB_CHUNK_OVERLAP_TOKENS:-60}"
+FIXED_SIZE_MAX_TOKENS=300
+FIXED_SIZE_OVERLAP_PERCENT=20
+MAX_LEVEL_TOKENS=8192
+
+require_int_in_range() {
+    # $1 name, $2 value, $3 min, $4 max
+    case "$2" in
+        ''|*[!0-9]*) echo "❌ $1 must be a positive integer (got '$2')"; exit 1 ;;
+    esac
+    # Strip leading zeros so values like 0300 are not read as octal.
+    local v=$((10#$2))
+    if [ "$v" -lt "$3" ] || [ "$v" -gt "$4" ]; then
+        echo "❌ $1 must be between $3 and $4 (got $2)"; exit 1
+    fi
+}
+
+case "$KB_CHUNKING_STRATEGY" in
+    HIERARCHICAL)
+        require_int_in_range KB_PARENT_MAX_TOKENS "$KB_PARENT_MAX_TOKENS" 1 "$MAX_LEVEL_TOKENS"
+        require_int_in_range KB_CHILD_MAX_TOKENS "$KB_CHILD_MAX_TOKENS" 1 "$MAX_LEVEL_TOKENS"
+        require_int_in_range KB_CHUNK_OVERLAP_TOKENS "$KB_CHUNK_OVERLAP_TOKENS" 1 "$MAX_LEVEL_TOKENS"
+        KB_PARENT_MAX_TOKENS=$((10#$KB_PARENT_MAX_TOKENS))
+        KB_CHILD_MAX_TOKENS=$((10#$KB_CHILD_MAX_TOKENS))
+        KB_CHUNK_OVERLAP_TOKENS=$((10#$KB_CHUNK_OVERLAP_TOKENS))
+        if [ "$KB_PARENT_MAX_TOKENS" -le "$KB_CHILD_MAX_TOKENS" ]; then
+            echo "❌ KB_PARENT_MAX_TOKENS ($KB_PARENT_MAX_TOKENS) must be greater than KB_CHILD_MAX_TOKENS ($KB_CHILD_MAX_TOKENS)"
+            exit 1
+        fi
+        if [ "$KB_CHUNK_OVERLAP_TOKENS" -ge "$KB_CHILD_MAX_TOKENS" ]; then
+            echo "❌ KB_CHUNK_OVERLAP_TOKENS ($KB_CHUNK_OVERLAP_TOKENS) must be less than KB_CHILD_MAX_TOKENS ($KB_CHILD_MAX_TOKENS)"
+            exit 1
+        fi
+        if [ $((KB_PARENT_MAX_TOKENS + KB_CHILD_MAX_TOKENS)) -gt 8000 ]; then
+            echo "⚠️  Parent + child tokens exceed 8000; the S3 Vectors per-vector metadata size limit may be hit."
+        fi
+        CHUNKING_SUMMARY="HIERARCHICAL (parent=$KB_PARENT_MAX_TOKENS, child=$KB_CHILD_MAX_TOKENS, overlap=$KB_CHUNK_OVERLAP_TOKENS tokens)"
+        ;;
+    FIXED_SIZE)
+        CHUNKING_SUMMARY="FIXED_SIZE (maxTokens=$FIXED_SIZE_MAX_TOKENS, overlap=${FIXED_SIZE_OVERLAP_PERCENT}%)"
+        ;;
+    *)
+        echo "❌ KB_CHUNKING_STRATEGY must be HIERARCHICAL or FIXED_SIZE (got '$KB_CHUNKING_STRATEGY')"
+        exit 1 ;;
+esac
+
 echo "============================================"
 echo "  Knowledge Base Provisioning"
 echo "============================================"
@@ -64,6 +130,7 @@ if [ "$DRY_RUN" = "1" ]; then
     echo "🔎 DRY RUN — no AWS resources will be created or modified."
 fi
 echo "Region: $REGION"
+echo "Chunking: $CHUNKING_SUMMARY"
 
 # Account id (read-only STS call). In dry-run fall back to a placeholder.
 AWS_ACCOUNT=$(aws sts get-caller-identity --query Account --output text 2>/dev/null || echo "")
@@ -101,6 +168,7 @@ if [ "$DRY_RUN" = "1" ]; then
     echo "       s3vectors:{GetIndex,PutVectors,GetVectors,DeleteVectors,QueryVectors} on $VECTOR_INDEX_ARN"
     echo "  4. Bedrock Knowledge Base  $KB_NAME (S3_VECTORS storage, $EMBEDDING_MODEL_ID)"
     echo "  5. Bedrock data source     $DS_NAME (s3://$CORPUS_BUCKET/$CORPUS_PREFIX; evaluation_set.json is never uploaded there)"
+    echo "       chunking: $CHUNKING_SUMMARY"
     echo "Would write: $ENV_FILE (KNOWLEDGE_BASE_ID, KNOWLEDGE_BASE_DATA_SOURCE_ID)"
     echo ""
     echo "✓ Dry run complete. No changes were made."
@@ -295,7 +363,11 @@ KB_RAW=$(REGION="$REGION" AWS_ACCOUNT="$AWS_ACCOUNT" KB_NAME="$KB_NAME" DS_NAME=
 KB_ROLE_ARN="$KB_ROLE_ARN" EMBEDDING_MODEL_ARN="$EMBEDDING_MODEL_ARN" \
 EMBEDDING_DIMENSIONS="$EMBEDDING_DIMENSIONS" VECTOR_BUCKET="$VECTOR_BUCKET" \
 VECTOR_INDEX_ARN="$VECTOR_INDEX_ARN" CORPUS_BUCKET="$CORPUS_BUCKET" \
-CORPUS_PREFIX="$CORPUS_PREFIX" python3 - <<'PYEOF'
+CORPUS_PREFIX="$CORPUS_PREFIX" KB_CHUNKING_STRATEGY="$KB_CHUNKING_STRATEGY" \
+KB_PARENT_MAX_TOKENS="$KB_PARENT_MAX_TOKENS" KB_CHILD_MAX_TOKENS="$KB_CHILD_MAX_TOKENS" \
+KB_CHUNK_OVERLAP_TOKENS="$KB_CHUNK_OVERLAP_TOKENS" \
+FIXED_SIZE_MAX_TOKENS="$FIXED_SIZE_MAX_TOKENS" FIXED_SIZE_OVERLAP_PERCENT="$FIXED_SIZE_OVERLAP_PERCENT" \
+python3 - <<'PYEOF'
 import os
 import time
 import boto3
@@ -373,6 +445,58 @@ for _ in range(30):
 else:
     raise SystemExit("Timed out waiting for Knowledge Base to become ACTIVE")
 
+def desired_chunking():
+    if os.environ['KB_CHUNKING_STRATEGY'] == 'FIXED_SIZE':
+        return {
+            'chunkingStrategy': 'FIXED_SIZE',
+            'fixedSizeChunkingConfiguration': {
+                'maxTokens': int(os.environ['FIXED_SIZE_MAX_TOKENS']),
+                'overlapPercentage': int(os.environ['FIXED_SIZE_OVERLAP_PERCENT']),
+            },
+        }
+    return {
+        'chunkingStrategy': 'HIERARCHICAL',
+        'hierarchicalChunkingConfiguration': {
+            # Parent first, then child.
+            'levelConfigurations': [
+                {'maxTokens': int(os.environ['KB_PARENT_MAX_TOKENS'])},
+                {'maxTokens': int(os.environ['KB_CHILD_MAX_TOKENS'])},
+            ],
+            'overlapTokens': int(os.environ['KB_CHUNK_OVERLAP_TOKENS']),
+        },
+    }
+
+
+def describe_chunking(cfg):
+    if not cfg:
+        return 'default (not set; ~300-token chunks)'
+    strategy = cfg.get('chunkingStrategy')
+    if strategy == 'HIERARCHICAL':
+        h = cfg.get('hierarchicalChunkingConfiguration', {})
+        levels = [lv.get('maxTokens') for lv in h.get('levelConfigurations', [])]
+        return f"HIERARCHICAL levels={levels} overlapTokens={h.get('overlapTokens')}"
+    if strategy == 'FIXED_SIZE':
+        f = cfg.get('fixedSizeChunkingConfiguration', {})
+        return f"FIXED_SIZE maxTokens={f.get('maxTokens')} overlapPercentage={f.get('overlapPercentage')}"
+    return str(strategy)
+
+
+def normalized(cfg):
+    # Reduce a chunking config to the fields that matter for comparison.
+    if not cfg:
+        return None
+    strategy = cfg.get('chunkingStrategy')
+    if strategy == 'HIERARCHICAL':
+        h = cfg.get('hierarchicalChunkingConfiguration', {})
+        return ('HIERARCHICAL',
+                tuple(lv.get('maxTokens') for lv in h.get('levelConfigurations', [])),
+                h.get('overlapTokens'))
+    if strategy == 'FIXED_SIZE':
+        f = cfg.get('fixedSizeChunkingConfiguration', {})
+        return ('FIXED_SIZE', f.get('maxTokens'), f.get('overlapPercentage'))
+    return (strategy,)
+
+
 ds_id = None
 for page in agent.get_paginator('list_data_sources').paginate(knowledgeBaseId=kb_id):
     for ds in page['dataSourceSummaries']:
@@ -380,8 +504,22 @@ for page in agent.get_paginator('list_data_sources').paginate(knowledgeBaseId=kb
             ds_id = ds['dataSourceId']
 if ds_id:
     log(f"✓ Data source '{ds_name}' already exists: {ds_id}")
+    live = agent.get_data_source(knowledgeBaseId=kb_id, dataSourceId=ds_id)['dataSource']
+    live_cfg = live.get('vectorIngestionConfiguration', {}).get('chunkingConfiguration')
+    want_cfg = desired_chunking()
+    if normalized(live_cfg) != normalized(want_cfg):
+        log("⚠️  WARNING: existing data source chunking differs from the requested settings.")
+        log(f"     live:      {describe_chunking(live_cfg)}")
+        log(f"     requested: {describe_chunking(want_cfg)}")
+        log("     Bedrock cannot change chunking on an existing data source (UpdateDataSource")
+        log("     rejects it). Nothing was changed. To apply the new chunking you must delete")
+        log("     this data source (and recreate it by re-running this script), then re-ingest")
+        log("     the corpus with scripts/sync_knowledge_base.py. Re-check the relevance")
+        log("     threshold with scripts/evaluate_knowledge_base.py afterwards.")
+    else:
+        log(f"✓ Chunking already matches: {describe_chunking(live_cfg)}")
 else:
-    log(f"  Creating data source '{ds_name}'...")
+    log(f"  Creating data source '{ds_name}' with {describe_chunking(desired_chunking())}...")
     resp = agent.create_data_source(
         knowledgeBaseId=kb_id,
         name=ds_name,
@@ -397,6 +535,7 @@ else:
         # RETAIN: deleting the data source never touches the vector index, so
         # cleanup order (data source -> KB -> index) cannot fail on a missing index.
         dataDeletionPolicy='RETAIN',
+        vectorIngestionConfiguration={'chunkingConfiguration': desired_chunking()},
     )
     ds_id = resp['dataSource']['dataSourceId']
     log(f"✓ Data source created: {ds_id}")

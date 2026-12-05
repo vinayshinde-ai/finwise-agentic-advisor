@@ -121,7 +121,7 @@ The platform uses the **"agents as tools"** pattern: one supervisor keeps routin
 
 ## ⚡ Key Engineering Innovations
 
-* **Grounded RAG with Citations**: Built on **Amazon Bedrock Knowledge Bases** with **Amazon S3 Vectors** (1024-dim, cosine) and **Titan Text Embeddings V2**. Relevance-threshold tuning (0.59) separates in-corpus matches (≥ 0.619) from off-topic queries (≤ 0.559), raising answer accuracy from **88.2% to 100%** with a **100% citation rate**.
+* **Grounded RAG with Citations**: Built on **Amazon Bedrock Knowledge Bases** with **Amazon S3 Vectors** (1024-dim, cosine) and **Titan Text Embeddings V2**. **Hierarchical chunking** (1500-token parents, 300-token children, 60 overlap) searches long, sectioned policy documents on small child chunks for precision and returns the parent section, so the model sees the full clause and its conditions. Relevance-threshold tuning (0.59, measured on the earlier default chunking) separates in-corpus matches (≥ 0.619) from off-topic queries (≤ 0.559), raising answer accuracy from **88.2% to 100%** with a **100% citation rate**.
 * **Cost-Aware Vector Store Selection**: Evaluated **OpenSearch Serverless**, **Aurora pgvector** and **S3 Vectors**; selected S3 Vectors to avoid a fixed monthly compute floor while keeping native Knowledge Bases integration.
 * **Single Guardrailed Generation Path**: Uses `Retrieve` rather than `RetrieveAndGenerate`, so all generation runs through one guardrail-protected orchestrator model with a single safety and IAM surface.
 * **Precision-Tuned Guardrails**: Rewrote the denied-topic policy following AWS best practices. Blocking stayed at **100% (12/12)** while false positives on legitimate stock and budget queries dropped from **3 to 0 (out of 30)**.
@@ -264,6 +264,25 @@ python scripts/sync_knowledge_base.py
 # Measure accuracy and citation rate
 python scripts/evaluate_knowledge_base.py
 ```
+
+### Chunking
+
+The data source uses Bedrock **hierarchical chunking**. Documents are split into 1500-token parent chunks and 300-token child chunks with 60 tokens of overlap. Retrieval matches the small child chunks, which keeps search precise, then replaces each match with its parent chunk so the model receives the whole section, including the conditions and exceptions around a clause. Because child chunks are swapped for parents, a query can return fewer passages than `KNOWLEDGE_BASE_MAX_RESULTS`.
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `KB_CHUNKING_STRATEGY` | `HIERARCHICAL` | `HIERARCHICAL`, or `FIXED_SIZE` (300 tokens, 20% overlap) as a fallback |
+| `KB_PARENT_MAX_TOKENS` | `1500` | Parent chunk size (1-8192, greater than child) |
+| `KB_CHILD_MAX_TOKENS` | `300` | Child chunk size (1-8192) |
+| `KB_CHUNK_OVERLAP_TOKENS` | `60` | Overlap between chunks (at least 1, below child size) |
+
+The same defaults are optional props on the CDK construct (`parentMaxTokens`, `childMaxTokens`, `chunkOverlapTokens`).
+
+Bedrock cannot change chunking on an existing data source. If `provision_knowledge_base.sh` finds a data source with different chunking, it prints a warning and changes nothing. To apply new settings, delete the data source, re-run the script to recreate it, then re-ingest with `scripts/sync_knowledge_base.py`.
+
+AWS documents hierarchical chunking as not recommended for S3 vector buckets because very large chunks can exceed the per-vector metadata size limit (over about 8000 tokens combined). At 1500 + 300 tokens the configuration stays well under that.
+
+> The 0.59 relevance threshold was tuned on the previous default chunking. After re-ingesting with hierarchical chunking, re-run `python scripts/evaluate_knowledge_base.py` and adjust `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD` if accuracy or off-topic rejection changed.
 
 ---
 

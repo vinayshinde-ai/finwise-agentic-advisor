@@ -15,6 +15,24 @@ export interface KnowledgeBaseConstructProps {
   region: string;
   /** AWS account ID for resource naming and ARN construction */
   accountId: string;
+  /** Hierarchical chunking: parent chunk max tokens (default 1500). */
+  parentMaxTokens?: number;
+  /** Hierarchical chunking: child chunk max tokens (default 300). */
+  childMaxTokens?: number;
+  /** Hierarchical chunking: overlap tokens between consecutive chunks (default 60). */
+  chunkOverlapTokens?: number;
+}
+
+/** Defaults match scripts/provision_knowledge_base.sh. */
+export const DEFAULT_PARENT_MAX_TOKENS = 1500;
+export const DEFAULT_CHILD_MAX_TOKENS = 300;
+export const DEFAULT_CHUNK_OVERLAP_TOKENS = 60;
+const MAX_LEVEL_TOKENS = 8192;
+
+function assertIntInRange(name: string, value: number, min: number, max: number): void {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max} (got ${value})`);
+  }
 }
 
 /*
@@ -27,7 +45,10 @@ export interface KnowledgeBaseConstructProps {
  *   3. KB service role (read-only corpus, InvokeModel on Titan V2 only,
  *      s3vectors actions scoped to the one index)
  *   4. Knowledge Base (type VECTOR, S3_VECTORS storage, Titan Text Embeddings V2)
- *   5. S3 data source over the "corpus/" prefix
+ *   5. S3 data source over the "corpus/" prefix, HIERARCHICAL chunking
+ *      (parent 1500 / child 300 / overlap 60 tokens by default). Bedrock cannot
+ *      change chunking on an existing data source, so changing these values
+ *      replaces the data source and requires re-ingesting the corpus.
  *
  * Construct choice: the installed aws-cdk-lib ships L1 constructs for all of
  * these (aws-s3vectors CfnVectorBucket/CfnIndex and aws-bedrock
@@ -58,6 +79,18 @@ export class KnowledgeBaseConstruct extends Construct {
     super(scope, id);
 
     const { environment, region, accountId } = props;
+    const parentMaxTokens = props.parentMaxTokens ?? DEFAULT_PARENT_MAX_TOKENS;
+    const childMaxTokens = props.childMaxTokens ?? DEFAULT_CHILD_MAX_TOKENS;
+    const chunkOverlapTokens = props.chunkOverlapTokens ?? DEFAULT_CHUNK_OVERLAP_TOKENS;
+    assertIntInRange("parentMaxTokens", parentMaxTokens, 1, MAX_LEVEL_TOKENS);
+    assertIntInRange("childMaxTokens", childMaxTokens, 1, MAX_LEVEL_TOKENS);
+    assertIntInRange("chunkOverlapTokens", chunkOverlapTokens, 1, MAX_LEVEL_TOKENS);
+    if (parentMaxTokens <= childMaxTokens) {
+      throw new Error("parentMaxTokens must be greater than childMaxTokens");
+    }
+    if (chunkOverlapTokens >= childMaxTokens) {
+      throw new Error("chunkOverlapTokens must be less than childMaxTokens");
+    }
     const isProd = environment === "production";
     const removalPolicy = isProd
       ? cdk.RemovalPolicy.RETAIN
@@ -194,6 +227,20 @@ export class KnowledgeBaseConstruct extends Construct {
       // RETAIN: deleting the data source never touches the vector index, so
       // teardown order (data source -> KB -> index) cannot fail.
       dataDeletionPolicy: "RETAIN",
+      // Search on small child chunks, return the larger parent section.
+      vectorIngestionConfiguration: {
+        chunkingConfiguration: {
+          chunkingStrategy: "HIERARCHICAL",
+          hierarchicalChunkingConfiguration: {
+            // Parent first, then child.
+            levelConfigurations: [
+              { maxTokens: parentMaxTokens },
+              { maxTokens: childMaxTokens },
+            ],
+            overlapTokens: chunkOverlapTokens,
+          },
+        },
+      },
     });
 
     this.knowledgeBaseId = knowledgeBase.attrKnowledgeBaseId;
