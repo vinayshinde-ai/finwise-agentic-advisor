@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - Multi-agent orchestration with Strands Agents and Amazon Nova Pro: budget, financial-analysis and knowledge-base tools.
-- RAG on Amazon Bedrock Knowledge Bases with Amazon S3 Vectors and Titan Text Embeddings V2, with source citations and a tuned relevance threshold.
+- RAG on Amazon Bedrock Knowledge Bases with Amazon OpenSearch Serverless (hybrid search, hierarchical chunking) and Titan Text Embeddings V2, with source citations and a tuned relevance threshold (0.4). Replaces the earlier S3 Vectors store.
 - AgentCore Memory with semantic, user-preference and summary strategies.
 - Bedrock Guardrails with a cryptocurrency-advice denied topic, prompt-attack and content filters.
 - Streaming filter that removes model `<thinking>` text from responses.

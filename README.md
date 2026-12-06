@@ -104,7 +104,7 @@ The platform uses the **"agents as tools"** pattern: one supervisor keeps routin
 | **Supervisor Orchestrator** | `us.amazon.nova-pro-v1:0` | Intent routing, multi-agent coordination and response synthesis | Unified answer, cited sources, next steps |
 | **Budget Planning Agent** | `us.amazon.nova-pro-v1:0` | 50/30/20 budgeting, spending analysis and chart generation | Pydantic `FinancialReport`: categories, recommendations, health score (1–10) |
 | **Financial Analysis Agent** | `us.amazon.nova-pro-v1:0` | Live stock research, risk-based portfolios and multi-stock comparison | Price, 52-week range, performance, sector, allocations |
-| **Knowledge Base Tool** | Titan Text Embeddings V2 | Semantic retrieval over approved documents (Amazon S3 Vectors, fixed-size chunks) with a 0.59 relevance threshold | Passages with document name and S3 source |
+| **Knowledge Base Tool** | Titan Text Embeddings V2 | Hybrid retrieval over approved documents (Amazon OpenSearch Serverless, hierarchical chunks) with a 0.4 relevance threshold | Passages with document name and S3 source |
 | **Bedrock Guardrails** | — | Prompt-attack, denied-topic and content filtering on every model call | Allow / block decision |
 
 **Example routing**
@@ -121,8 +121,8 @@ The platform uses the **"agents as tools"** pattern: one supervisor keeps routin
 
 ## ⚡ Key Engineering Innovations
 
-* **Grounded RAG with Citations**: Built on **Amazon Bedrock Knowledge Bases** with **Amazon S3 Vectors**, **Titan Text Embeddings V2** (1024-dim, cosine) and Bedrock's default fixed-size chunking (about 300 tokens). Retrieval is semantic (5 results, no reranking). Tuning the relevance threshold to 0.59 separates in-corpus matches (≥ 0.619) from off-topic queries (≤ 0.559), raising retrieval accuracy from **88.2% to 100%** on a 34-question set with a **100% citation rate**.
-* **Right-Sized Vector Store**: Evaluated **OpenSearch Serverless**, **Aurora pgvector** and **S3 Vectors**. For this corpus (24 short documents, about 3,400 words) S3 Vectors won on cost, accuracy and zero operations, with no fixed compute floor. OpenSearch Serverless is the designed scale-up path, built in and opt-in (`KB_VECTOR_STORE=OPENSEARCH_SERVERLESS`), and is not enabled in the deployed configuration.
+* **Grounded RAG with Citations**: Built on **Amazon Bedrock Knowledge Bases** with **Amazon OpenSearch Serverless**, **Titan Text Embeddings V2** (1024-dim) and hierarchical chunking (1500-token parents, 300-token children). Retrieval is hybrid (5 results, no reranking). On the 34-question set the relevance threshold of 0.4 gives **94.1%** accuracy with a **100% citation rate**; lower thresholds let out-of-corpus questions through, and 0.59 (the old semantic value) refuses most in-corpus questions.
+* **Right-Sized Vector Store**: Evaluated **OpenSearch Serverless**, **Aurora pgvector** and **S3 Vectors**. For production, **OpenSearch Serverless** was chosen for hybrid (keyword plus vector) search, which matters for exact terms such as form numbers and statute citations, and for richer metadata filtering. It has an hourly capacity floor (about $345/month single AZ, about $690/month with standby replicas; verify current pricing). S3 Vectors remains available with `KB_VECTOR_STORE=S3_VECTORS`.
 * **Single Guardrailed Generation Path**: Uses `Retrieve` rather than `RetrieveAndGenerate`, so all generation runs through one guardrail-protected orchestrator model with a single safety and IAM surface.
 * **Precision-Tuned Guardrails**: Rewrote the denied-topic policy following AWS best practices. Blocking stayed at **100% (12/12)** while false positives on legitimate stock and budget queries dropped from **3 to 0 (out of 30)**.
 * **Per-Request Agent Isolation**: Every request builds a fresh orchestrator and fresh sub-agents, which removed a cross-user conversation-history risk found during benchmarking.
@@ -161,7 +161,7 @@ Measured on a live deployment in `us-east-1`.
 
 * **AI & Orchestration**: Amazon Bedrock AgentCore Runtime, Strands Agents SDK, Bedrock Converse API
 * **Foundation Models**: Amazon Nova Pro (`us.amazon.nova-pro-v1:0`), Amazon Titan Text Embeddings V2
-* **Retrieval (RAG)**: Amazon Bedrock Knowledge Bases, Amazon S3 Vectors, Amazon S3. Built-in, opt-in scale-up options (not enabled in the deployed configuration): Amazon OpenSearch Serverless with hybrid search, Cohere Rerank 3.5, hierarchical chunking and metadata filters
+* **Retrieval (RAG)**: Amazon Bedrock Knowledge Bases, Amazon S3 Vectors, Amazon S3. Amazon OpenSearch Serverless with hybrid search and hierarchical chunking. Opt-in and not yet enabled: Cohere Rerank 3.5 (needs an AWS Marketplace subscription) and metadata filters
 * **Memory & Safety**: AgentCore Memory, Amazon Bedrock Guardrails, custom input sanitizer
 * **Identity & Security**: Amazon Cognito (JWT authorizer), AWS IAM, AWS Secrets Manager
 * **Frontend & UI**: Next.js 12, React 18, TypeScript, SSE streaming, AWS Amplify Hosting
@@ -233,7 +233,7 @@ cd frontend && npm install && npm run dev -- -p 3001
 | :--- | :--- | :--- |
 | `AGENTCORE_MEMORY_ID` | set by `deploy.sh` | AgentCore Memory resource |
 | `KNOWLEDGE_BASE_ID` | unset (tool replies "not configured") | Bedrock Knowledge Base ID |
-| `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD` | `0.4` (`deploy.sh` sets `0.59`) | Minimum retrieval score |
+| `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD` | `0.4` (`deploy.sh` sets `0.4` for OpenSearch Serverless, `0.59` for S3 Vectors) | Minimum retrieval score |
 | `KNOWLEDGE_BASE_MAX_RESULTS` | `5` | Passages returned per query |
 | `KNOWLEDGE_BASE_TIMEOUT_SECONDS` | `8` | Retrieval timeout |
 | `KNOWLEDGE_BASE_SEARCH_TYPE` | empty (semantic on S3 Vectors) | Opt-in: `HYBRID` or `SEMANTIC`. `HYBRID` needs OpenSearch Serverless; `deploy.sh` sets it only when `.knowledge_base.env` has `KNOWLEDGE_BASE_VECTOR_STORE=OPENSEARCH_SERVERLESS` |
@@ -252,13 +252,13 @@ Frontend settings live in `frontend/.env.local`, generated by `deploy.sh`; see [
 
 ## 📦 Knowledge Base Pipeline
 
-Approved documents are uploaded to Amazon S3, scanned for PII, then embedded and indexed into the vector store (Amazon S3 Vectors by default). Knowledge updates go live without a code change or redeploy.
+Approved documents are uploaded to Amazon S3, scanned for PII, then embedded and indexed into the vector store (Amazon OpenSearch Serverless by default in production). Knowledge updates go live without a code change or redeploy.
 
-**Deployed configuration:** S3 Vectors, Titan Text Embeddings V2 (1024-dim, cosine), Bedrock default fixed-size chunking (about 300 tokens), semantic Retrieve with 5 results and a 0.59 relevance threshold, no reranking, and a source citation on every passage. Measured on a 34-question set: retrieval accuracy rose from 88.2% to 100%, citation rate was 100%, retrieval took about 1.6 s, and ingestion had 0 failures. These figures measure whether the right source document is retrieved, not the correctness of the generated answer.
+**Provisioned configuration (agent cutover pending):** OpenSearch Serverless (single AZ), Titan Text Embeddings V2 (1024-dim), hierarchical chunking (1500/300/60 tokens), HYBRID Retrieve with 5 results and a 0.4 relevance threshold, no reranking, and a source citation on every passage. Measured on a 34-question set: retrieval accuracy 94.1%, citation rate 100%, and ingestion had 0 failures (24 of 24 documents). The earlier S3 Vectors configuration scored 100% at its 0.59 threshold. These figures measure whether the right source document is retrieved, not the correctness of the generated answer.
 
 ### Vector store
 
-S3 Vectors was chosen for this corpus (24 short documents, about 3,400 words) on cost, accuracy and zero operations: there is no cluster to size or patch and no hourly compute floor. OpenSearch Serverless is the designed scale-up path and is built in as an opt-in setting. It is not enabled in the deployed configuration.
+OpenSearch Serverless was chosen for production on hybrid search and metadata filtering for a financial and insurance corpus with exact identifiers. The trade-off is an hourly capacity floor. Enable standby replicas (`KB_AOSS_STANDBY_REPLICAS=ENABLED`) for multi-AZ before launch. S3 Vectors is cheaper and fits small, simple corpora.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -293,7 +293,7 @@ python scripts/evaluate_knowledge_base.py
 These options are built into `knowledge_base_tool` and are **not enabled in the deployed configuration**, which uses semantic retrieval only (no search type, no reranker, no filter). Turn them on through the environment variables above when the corpus outgrows it: long sectioned policy documents, exact identifiers, or per-customer filtering.
 
 - **Hybrid search** (`KNOWLEDGE_BASE_SEARCH_TYPE=HYBRID`) combines keyword and vector matching, which helps with exact terms such as tickers and product names. It requires an OpenSearch Serverless vector store. If Retrieve rejects it, the tool retries once with `SEMANTIC` and logs the downgrade.
-- **Reranking** (`KNOWLEDGE_BASE_RERANK_MODEL_ARN`) retrieves `KNOWLEDGE_BASE_CANDIDATE_RESULTS` passages, reranks them, and returns the top `KNOWLEDGE_BASE_MAX_RESULTS`. In us-east-1 only Cohere Rerank 3.5 (`cohere.rerank-v3-5:0`) is available; Amazon Rerank 1.0 is not supported there ([supported models](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-supported.html)). If the reranked call fails, the tool retries once without reranking.
+- **Reranking** (`KNOWLEDGE_BASE_RERANK_MODEL_ARN`) retrieves `KNOWLEDGE_BASE_CANDIDATE_RESULTS` passages, reranks them, and returns the top `KNOWLEDGE_BASE_MAX_RESULTS`. In us-east-1 only Cohere Rerank 3.5 (`cohere.rerank-v3-5:0`) is available; Amazon Rerank 1.0 is not supported there ([supported models](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-supported.html)). The account must first accept the Cohere AWS Marketplace subscription, and the Knowledge Base service role needs `bedrock:Rerank` plus invoke on the model (`provision_knowledge_base.sh` and the CDK construct now grant both). If the reranked call fails, the tool retries once without reranking.
 - **Metadata filter** (`KNOWLEDGE_BASE_METADATA_FILTER`) restricts results by document metadata using the Bedrock filter operators (`equals`, `in`, `andAll`, and so on), for example to scope answers to one customer.
 
 Reranker scores use a different scale from vector similarity, so reranked results are checked against `KNOWLEDGE_BASE_RERANK_THRESHOLD`, not `KNOWLEDGE_BASE_RELEVANCE_THRESHOLD`. The `0.59` relevance threshold was tuned on the deployed S3 Vectors configuration; if you enable any option above, re-tune both thresholds with `python scripts/evaluate_knowledge_base.py`.
