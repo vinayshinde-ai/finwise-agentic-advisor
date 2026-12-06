@@ -213,6 +213,19 @@ export class KnowledgeBaseConstruct extends Construct {
         actions: ["bedrock:InvokeModel"],
         resources: [embeddingModelArn],
       }),
+      // Retrieve-time reranking runs under this role (Cohere Rerank 3.5 only).
+      new iam.PolicyStatement({
+        sid: "InvokeCohereRerankOnly",
+        effect: iam.Effect.ALLOW,
+        actions: ["bedrock:InvokeModel"],
+        resources: [`arn:aws:bedrock:${region}::foundation-model/cohere.rerank-v3-5:0`],
+      }),
+      new iam.PolicyStatement({
+        sid: "RerankApi",
+        effect: iam.Effect.ALLOW,
+        actions: ["bedrock:Rerank"],
+        resources: ["*"],
+      }),
     ];
 
     let storageConfiguration: bedrock.CfnKnowledgeBase.StorageConfigurationProperty;

@@ -535,6 +535,19 @@ policy = {
             "Action": ["bedrock:InvokeModel"],
             "Resource": [os.environ['EMBEDDING_MODEL_ARN']],
         },
+        # Retrieve-time reranking runs under this role (Cohere Rerank 3.5 only).
+        {
+            "Sid": "InvokeCohereRerankOnly",
+            "Effect": "Allow",
+            "Action": ["bedrock:InvokeModel"],
+            "Resource": [f"arn:aws:bedrock:{region}::foundation-model/cohere.rerank-v3-5:0"],
+        },
+        {
+            "Sid": "RerankApi",
+            "Effect": "Allow",
+            "Action": ["bedrock:Rerank"],
+            "Resource": ["*"],
+        },
     ],
 }
 

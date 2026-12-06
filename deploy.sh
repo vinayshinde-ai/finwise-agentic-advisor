@@ -111,8 +111,20 @@ if [ -z "${KNOWLEDGE_BASE_ID:-}" ] && [ -f "$PROJECT_DIR/.knowledge_base.env" ];
   KNOWLEDGE_BASE_ID=$(grep '^KNOWLEDGE_BASE_ID=' "$PROJECT_DIR/.knowledge_base.env" | head -n1 | cut -d= -f2- | tr -d "\"' ")
 fi
 KNOWLEDGE_BASE_ID="${KNOWLEDGE_BASE_ID:-}"
-# 0.59 was validated by scripts/evaluate_knowledge_base.py.
-KNOWLEDGE_BASE_RELEVANCE_THRESHOLD="${KNOWLEDGE_BASE_RELEVANCE_THRESHOLD:-0.59}"
+# Default threshold depends on the vector store (validated with
+# scripts/evaluate_knowledge_base.py): S3 Vectors semantic scores -> 0.59;
+# OpenSearch Serverless hybrid scores sit on a lower scale -> 0.4 (94.1% on the
+# 34-question set; below 0.4 out-of-corpus questions get answered).
+KB_STORE_FOR_THRESHOLD=""
+if [ -f "$PROJECT_DIR/.knowledge_base.env" ]; then
+  KB_STORE_FOR_THRESHOLD=$(grep '^KNOWLEDGE_BASE_VECTOR_STORE=' "$PROJECT_DIR/.knowledge_base.env" | head -n1 | cut -d= -f2- | tr -d "\"' ")
+fi
+if [ "$KB_STORE_FOR_THRESHOLD" = "OPENSEARCH_SERVERLESS" ]; then
+  KB_DEFAULT_THRESHOLD="0.4"
+else
+  KB_DEFAULT_THRESHOLD="0.59"
+fi
+KNOWLEDGE_BASE_RELEVANCE_THRESHOLD="${KNOWLEDGE_BASE_RELEVANCE_THRESHOLD:-$KB_DEFAULT_THRESHOLD}"
 if [ -n "$KNOWLEDGE_BASE_ID" ]; then
   echo "✓ Using knowledge base id: $KNOWLEDGE_BASE_ID (relevance threshold $KNOWLEDGE_BASE_RELEVANCE_THRESHOLD)"
 else

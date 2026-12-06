@@ -72,12 +72,17 @@ export class ProductionHardeningStack extends cdk.Stack {
     });
 
     // =========================================================================
-    // Knowledge Base (RAG) - S3 Vectors + Bedrock KB; runtime may only Retrieve
+    // Knowledge Base (RAG) - OpenSearch Serverless + Bedrock KB; runtime may only Retrieve
     // =========================================================================
     const knowledgeBase = new KnowledgeBaseConstruct(this, "KnowledgeBaseConstruct", {
       environment: props.environment,
       region: props.region,
       accountId: props.accountId,
+      // Matches the live script-provisioned Knowledge Base (PL1XBGIBBC).
+      vectorStore: "OPENSEARCH_SERVERLESS",
+      chunkingStrategy: "HIERARCHICAL",
+      // Single AZ for staging; use "ENABLED" (multi-AZ standby) for production.
+      aossStandbyReplicas: "DISABLED",
     });
     knowledgeBase.grantRetrieve(iam.executionRole);
 

@@ -37,9 +37,13 @@ function synth(): Template {
 describe("us-east-1 stack with Knowledge Base", () => {
   const template = synth();
 
-  test("default vector store is S3 Vectors, not OpenSearch Serverless", () => {
-    template.resourceCountIs("AWS::OpenSearchServerless::Collection", 0);
-    template.resourceCountIs("AWS::S3Vectors::Index", 1);
+  test("stack uses OpenSearch Serverless, single AZ, not S3 Vectors", () => {
+    template.resourceCountIs("AWS::OpenSearchServerless::Collection", 1);
+    template.resourceCountIs("AWS::S3Vectors::Index", 0);
+    template.hasResourceProperties("AWS::OpenSearchServerless::Collection", {
+      Type: "VECTORSEARCH",
+      StandbyReplicas: "DISABLED",
+    });
     template.hasResourceProperties("AWS::Bedrock::KnowledgeBase", {
       KnowledgeBaseConfiguration: {
         Type: "VECTOR",
@@ -48,10 +52,9 @@ describe("us-east-1 stack with Knowledge Base", () => {
             "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0",
         },
       },
-      StorageConfiguration: { Type: "S3_VECTORS" },
+      StorageConfiguration: { Type: "OPENSEARCH_SERVERLESS" },
     });
   });
-
   test("data source only ingests the corpus/ prefix", () => {
     template.hasResourceProperties("AWS::Bedrock::DataSource", {
       DataSourceConfiguration: {
@@ -60,18 +63,24 @@ describe("us-east-1 stack with Knowledge Base", () => {
     });
   });
 
-  test("data source defaults to FIXED_SIZE chunking, 300 tokens, 20% overlap", () => {
+  test("stack data source uses HIERARCHICAL chunking, 1500/300 tokens, 60 overlap", () => {
     template.hasResourceProperties("AWS::Bedrock::DataSource", {
       VectorIngestionConfiguration: {
         ChunkingConfiguration: {
-          ChunkingStrategy: "FIXED_SIZE",
-          FixedSizeChunkingConfiguration: { MaxTokens: 300, OverlapPercentage: 20 },
+          ChunkingStrategy: "HIERARCHICAL",
+          HierarchicalChunkingConfiguration: {
+            LevelConfigurations: [{ MaxTokens: 1500 }, { MaxTokens: 300 }],
+            OverlapTokens: 60,
+          },
         },
       },
     });
-    expect(JSON.stringify(template.toJSON())).not.toContain("HierarchicalChunkingConfiguration");
   });
-
+  test("KB role can invoke the Cohere reranker and call bedrock:Rerank", () => {
+    const json = JSON.stringify(template.toJSON());
+    expect(json).toContain("cohere.rerank-v3-5:0");
+    expect(json).toContain("bedrock:Rerank");
+  });
   test("runtime role gets bedrock:Retrieve on the KB ARN only", () => {
     template.hasResourceProperties("AWS::IAM::Policy", {
       PolicyDocument: {
