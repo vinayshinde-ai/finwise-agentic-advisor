@@ -144,6 +144,9 @@ Portfolio Allocation:
         return "❌ Error: An unexpected error occurred while creating portfolio. Please try again."
 
 
+# yfinance period strings differ from the short forms this tool documents.
+_YF_PERIOD_MAP = {"1m": "1mo", "3m": "3mo", "6m": "6mo"}
+_YF_MONTH_PERIODS_TO_SHORT = {"1mo": "1m", "3mo": "3m", "6mo": "6m"}
 # Tool 3: Compare Stock Performance with comprehensive error handling
 @tool
 def compare_stock_performance(symbols: List[str], period: str = "1y") -> str:
@@ -164,9 +167,15 @@ def compare_stock_performance(symbols: List[str], period: str = "1y") -> str:
 
         # Input validation - period check
         valid_periods = ["1m", "3m", "6m", "1y", "2y", "5y"]
+        # Accept the yfinance spellings too ("6mo") and normalize to the documented short form.
+        if isinstance(period, str):
+            period = period.strip().lower()
+            period = _YF_MONTH_PERIODS_TO_SHORT.get(period, period)
         if period not in valid_periods:
             logger.warning(f"Invalid period provided: {period}")
             return f"❌ Error: Invalid time period '{period}'. Please use one of: {', '.join(valid_periods)}"
+        # yfinance only accepts 1mo/3mo/6mo for months; "6m" returns no rows.
+        yf_period = _YF_PERIOD_MAP.get(period, period)
 
         # Validate each symbol
         for symbol in symbols:
@@ -183,11 +192,13 @@ def compare_stock_performance(symbols: List[str], period: str = "1y") -> str:
             symbol = symbol.strip().upper()
             try:
                 stock = yf.Ticker(symbol)
-                hist = stock.history(period=period)
+                hist = stock.history(period=yf_period)
 
-                if not hist.empty and len(hist) >= 2:
-                    start_price = hist["Close"].iloc[0]
-                    end_price = hist["Close"].iloc[-1]
+                # Ignore rows with a missing close so a NaN first/last row cannot give "+nan%".
+                closes = hist["Close"].dropna() if not hist.empty else hist
+                if len(closes) >= 2:
+                    start_price = closes.iloc[0]
+                    end_price = closes.iloc[-1]
                     performance = ((end_price - start_price) / start_price) * 100
                     performance_data[symbol] = performance
                 else:

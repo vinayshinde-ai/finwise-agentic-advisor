@@ -285,6 +285,34 @@ class TestCompareStockPerformance:
             assert "❌" not in result or "Error" not in result.split("📈")[0]
 
     @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "given,expected",
+        [("1m", "1mo"), ("3m", "3mo"), ("6m", "6mo"), ("6mo", "6mo"), ("1y", "1y"), ("2y", "2y")],
+    )
+    def test_period_sent_to_yfinance_is_valid(self, given, expected):
+        """Regression: yfinance rejects '6m'; the tool must send '6mo'."""
+        import pandas as pd
+
+        hist = pd.DataFrame({"Close": [100.0, 110.0]})
+        with patch("financial_analysis_agent.yf.Ticker") as ticker:
+            ticker.return_value.history.return_value = hist
+            result = self.compare_stock_performance(symbols=["NVDA"], period=given)
+        ticker.return_value.history.assert_called_with(period=expected)
+        assert "10.00" in result
+
+    @pytest.mark.unit
+    def test_missing_close_prices_are_ignored(self):
+        """Regression: a NaN first close must not produce '+nan%'."""
+        import pandas as pd
+
+        hist = pd.DataFrame({"Close": [float("nan"), 100.0, 120.0]})
+        with patch("financial_analysis_agent.yf.Ticker") as ticker:
+            ticker.return_value.history.return_value = hist
+            result = self.compare_stock_performance(symbols=["NVDA"], period="6m")
+        assert "nan" not in result.lower()
+        assert "20.00" in result
+
+    @pytest.mark.unit
     def test_single_stock_comparison(self, mock_yfinance):
         """Single stock is valid and produces output."""
         result = self.compare_stock_performance(symbols=["AAPL"])
