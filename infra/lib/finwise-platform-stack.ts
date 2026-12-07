@@ -9,6 +9,24 @@ export interface FinWisePlatformStackProps extends cdk.StackProps {
    * main branch through OIDC. Omit to skip the CI/CD deploy role.
    */
   githubRepository?: string;
+  /**
+   * Numeric GitHub owner and repository ids. Some accounts receive OIDC
+   * subjects in the id-based form `repo:owner@<ownerId>/name@<repoId>:ref:...`;
+   * when set, that form is trusted too (still main branch only).
+   */
+  githubOwnerId?: string;
+  githubRepositoryId?: string;
+}
+
+/** OIDC `sub` values trusted for the main branch of the configured repository. */
+export function githubSubjects(props: FinWisePlatformStackProps): string[] {
+  const repo = props.githubRepository!;
+  const subjects = [`repo:${repo}:ref:refs/heads/main`];
+  if (props.githubOwnerId && props.githubRepositoryId) {
+    const [owner, name] = repo.split("/");
+    subjects.push(`repo:${owner}@${props.githubOwnerId}/${name}@${props.githubRepositoryId}:ref:refs/heads/main`);
+  }
+  return subjects;
 }
 
 /**
@@ -72,9 +90,9 @@ export class FinWisePlatformStack extends cdk.Stack {
         description: "GitHub Actions (main branch) deploys FinWise-Platform via the CDK bootstrap roles",
         maxSessionDuration: cdk.Duration.hours(1),
         assumedBy: new iam.WebIdentityPrincipal(githubOidc.attrArn, {
-          StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
-          StringLike: {
-            "token.actions.githubusercontent.com:sub": `repo:${props.githubRepository}:ref:refs/heads/main`,
+          StringEquals: {
+            "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+            "token.actions.githubusercontent.com:sub": githubSubjects(props),
           },
         }),
       });

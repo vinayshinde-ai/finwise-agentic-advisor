@@ -48,6 +48,33 @@ describe("FinWise platform stack", () => {
     template.resourceCountIs("AWS::IAM::OIDCProvider", 0);
   });
 
+  test("GitHub deploy role trusts both subject formats, main branch only", () => {
+    const app = new cdk.App();
+    const stack = new FinWisePlatformStack(app, "Ids", {
+      env: ENV,
+      githubRepository: "octo/finwise",
+      githubOwnerId: "42",
+      githubRepositoryId: "7",
+    });
+    Template.fromStack(stack).hasResourceProperties("AWS::IAM::Role", {
+      AssumeRolePolicyDocument: {
+        Statement: [
+          Match.objectLike({
+            Condition: {
+              StringEquals: {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": [
+                  "repo:octo/finwise:ref:refs/heads/main",
+                  "repo:octo@42/finwise@7:ref:refs/heads/main",
+                ],
+              },
+            },
+          }),
+        ],
+      },
+    });
+  });
+
   test("GitHub deploy role: main branch of one repo, CDK bootstrap roles only", () => {
     const t = synth("octo/finwise");
     t.resourceCountIs("AWS::IAM::OIDCProvider", 1);
@@ -58,8 +85,10 @@ describe("FinWise platform stack", () => {
           Match.objectLike({
             Action: "sts:AssumeRoleWithWebIdentity",
             Condition: {
-              StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
-              StringLike: { "token.actions.githubusercontent.com:sub": "repo:octo/finwise:ref:refs/heads/main" },
+              StringEquals: {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": ["repo:octo/finwise:ref:refs/heads/main"],
+              },
             },
           }),
         ],

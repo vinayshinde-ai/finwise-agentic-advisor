@@ -11,6 +11,9 @@ const app = new cdk.App();
 new FinWisePlatformStack(app, "FinWise-Platform", {
   env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: "us-east-1" },
   githubRepository: "vinayshinde-ai/finwise-agentic-advisor",
+  // GitHub issues id-based OIDC subjects for this account (seen in CloudTrail).
+  githubOwnerId: "139230017",
+  githubRepositoryId: "1478956698",
 });
 
 // Staging environment
