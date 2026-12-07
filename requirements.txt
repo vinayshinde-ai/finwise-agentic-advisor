@@ -372,5 +372,5 @@ yarl==1.20.1
     # via aiohttp
 yfinance==0.2.65
     # via finance-assistant (pyproject.toml)
-zipp==3.23.0
+zipp==4.1.2
     # via importlib-metadata
