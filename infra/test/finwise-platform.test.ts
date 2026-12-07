@@ -66,6 +66,26 @@ describe("FinWise platform stack", () => {
     expect(json).not.toContain("dynamodb:DeleteItem");
   });
 
+  test("VPC is single-AZ with one NAT gateway and free S3/DynamoDB endpoints", () => {
+    template.resourceCountIs("AWS::EC2::VPC", 1);
+    template.resourceCountIs("AWS::EC2::NatGateway", 1);
+    template.resourceCountIs("AWS::EC2::Subnet", 2);
+    const subnets = Object.values(template.findResources("AWS::EC2::Subnet"));
+    subnets.forEach((s: any) => expect(s.Properties.AvailabilityZone).toBe("us-east-1a"));
+    const endpoints = Object.values(template.findResources("AWS::EC2::VPCEndpoint"));
+    expect(endpoints).toHaveLength(2);
+    endpoints.forEach((e: any) => expect(e.Properties.VpcEndpointType).toBe("Gateway"));
+  });
+
+  test("runtime security group has no inbound rules and HTTPS-only egress", () => {
+    template.hasResourceProperties("AWS::EC2::SecurityGroup", {
+      GroupName: "finwise-runtime-sg",
+      SecurityGroupEgress: [Match.objectLike({ IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "0.0.0.0/0" })],
+    });
+    const sg = Object.values(template.findResources("AWS::EC2::SecurityGroup"))[0] as any;
+    expect(sg.Properties.SecurityGroupIngress).toBeUndefined();
+  });
+
   test("Gateway role is scoped to this account's gateways", () => {
     template.hasResourceProperties("AWS::IAM::Role", {
       AssumeRolePolicyDocument: {

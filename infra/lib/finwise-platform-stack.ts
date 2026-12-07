@@ -2,6 +2,7 @@ import * as path from "path";
 import * as cdk from "aws-cdk-lib";
 import * as agentcore from "aws-cdk-lib/aws-bedrockagentcore";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
@@ -33,6 +34,7 @@ const customerIdInput = {
 export class FinWisePlatformStack extends cdk.Stack {
   public readonly table: dynamodb.Table;
   public readonly gateway: agentcore.CfnGateway;
+  public readonly vpc: ec2.Vpc;
 
   constructor(scope: Construct, id: string, props: FinWisePlatformStackProps) {
     super(scope, id, props);
@@ -121,6 +123,41 @@ export class FinWisePlatformStack extends cdk.Stack {
       },
     });
     target.node.addDependency(gatewayRole);
+
+    // ------------------------------------------------------------------
+    // VPC for the AgentCore runtime: single AZ (us-east-1a = use1-az2 in this
+    // account, an AgentCore-supported zone). The runtime's network interfaces
+    // live in the private subnet; outbound traffic (Bedrock, AgentCore, Gateway,
+    // OpenSearch Serverless, Yahoo Finance) leaves through one NAT gateway.
+    // S3 and DynamoDB use free gateway endpoints. Not highly available: an
+    // outage in us-east-1a takes the runtime down.
+    // ------------------------------------------------------------------
+    this.vpc = new ec2.Vpc(this, "RuntimeVpc", {
+      vpcName: "finwise-runtime-vpc",
+      ipAddresses: ec2.IpAddresses.cidr("10.20.0.0/16"),
+      availabilityZones: [`${this.region}a`],
+      natGateways: 1,
+      subnetConfiguration: [
+        { name: "public", subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 },
+        { name: "runtime", subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS, cidrMask: 24 },
+      ],
+      gatewayEndpoints: {
+        S3: { service: ec2.GatewayVpcEndpointAwsService.S3 },
+        DynamoDB: { service: ec2.GatewayVpcEndpointAwsService.DYNAMODB },
+      },
+    });
+
+    const runtimeSg = new ec2.SecurityGroup(this, "RuntimeSecurityGroup", {
+      vpc: this.vpc,
+      securityGroupName: "finwise-runtime-sg",
+      description: "AgentCore runtime ENIs: no inbound, HTTPS outbound only",
+      allowAllOutbound: false,
+    });
+    runtimeSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), "HTTPS to AWS APIs and market data");
+
+    const runtimeSubnets = this.vpc.selectSubnets({ subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS });
+    new cdk.CfnOutput(this, "RuntimeSubnetIds", { value: runtimeSubnets.subnetIds.join(",") });
+    new cdk.CfnOutput(this, "RuntimeSecurityGroupIds", { value: runtimeSg.securityGroupId });
 
     new cdk.CfnOutput(this, "GatewayUrl", { value: this.gateway.attrGatewayUrl });
     new cdk.CfnOutput(this, "GatewayId", { value: this.gateway.attrGatewayIdentifier });
