@@ -9,7 +9,7 @@ How one chat message travels through the FinWise multi-agent financial advisor, 
 > - **EventBridge/Lambda auto-ingestion** (ingestion is currently run with `scripts/sync_knowledge_base.py`).
 > - **Reranking** (code supports it; it needs the Cohere AWS Marketplace subscription, which is not accepted).
 >
-> The Knowledge Base `PL1XBGIBBC` on OpenSearch Serverless is provisioned. The deployed agent is switched to it by `./deploy.sh`.
+> The Knowledge Base `PL1XBGIBBC` on OpenSearch Serverless is live, and the deployed AgentCore runtime (`personal_finance_agent`) uses it with HYBRID search and a 0.4 threshold. Verified with live questions: answers carry source citations, the crypto question is refused by the guardrail, and a malformed token is rejected.
 
 ![FinWise request flow](request_flow.png)
 
@@ -35,7 +35,7 @@ sequenceDiagram
     U->>C: Sign in (SRP)
     C-->>U: JWT (access token)
     U->>RT: POST /invocations (SSE, Bearer access token, session id header)
-    RT->>RT: JWT authorizer checks signature and client_id (401 if invalid)
+    RT->>RT: JWT authorizer checks signature and client_id (rejected if invalid)
     RT->>S: validate(prompt)
     S-->>RT: ok, or error (injection pattern / over 4000 chars)
     RT->>M: retrieve_memories(namespace finance/user/{actor_id}/facts, top_k 5, 5 s timeout)
@@ -59,7 +59,7 @@ sequenceDiagram
 | 1 | Open app | Route 53, CloudFront + WAF (target), Amplify | Browser loads the static Next.js chat UI. | n/a |
 | 2 | Sign in | Cognito (SRP, custom client in `frontend/src/lib/auth.ts`) | User authenticates and gets Cognito tokens. | Login form shows an error. |
 | 3 | Send message | `frontend/src/lib/agent.ts` | `POST` to the AgentCore invocation endpoint with `Authorization: Bearer <access token>` and a runtime session id header. Response is read as server-sent events (`data: ` lines). | UI shows a generic error. |
-| 4 | Authorize | AgentCore Runtime JWT authorizer | Validates the token and the `client_id` claim before any code runs. | HTTP 401, the container is never invoked. |
+| 4 | Authorize | AgentCore Runtime JWT authorizer | Validates the token and the `client_id` claim before any code runs. | Rejected with an HTTP 4xx error (a malformed token returned 403 in a live test); the container is never invoked. |
 | 5 | Sanitize | `input_sanitizer.py` | Rejects prompt-injection patterns and messages over 4,000 characters, before any model call. | Returns `Error: ...` as the stream and stops. |
 | 6 | Load memory | `request_factory.py` + AgentCore Memory | Searches the user's facts (`finance/user/{actor_id}/facts`, top 5) with a 5-second timeout. | Continues without memory and logs a warning. |
 | 7 | Build agent | `request_factory.py` | Creates a **fresh agent per request** (no shared history across users) with the base prompt plus memory context and a summarizing conversation manager. | n/a |
