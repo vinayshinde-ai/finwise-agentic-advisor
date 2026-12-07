@@ -59,7 +59,7 @@ Built on **Amazon Bedrock AgentCore Runtime**, **Amazon Nova Pro** and the **Str
   <img src="docs/architecture.png" alt="FinWise AWS production architecture" width="100%" />
 </div>
 
-<sub>Production target architecture. Editable source: <a href="docs/architecture.drawio"><code>docs/architecture.drawio</code></a>. Items in the <a href="#-roadmap">roadmap</a> are designed but not yet provisioned by the deployment scripts.</sub>
+<sub>Live in us-east-1: the agent runtime in a single-AZ VPC, hybrid RAG on OpenSearch Serverless, session memory, guardrails and GitHub Actions CI/CD. Components labelled <i>target</i> (Route 53, CloudFront, WAF, KMS customer-managed keys, Langfuse, event-driven ingestion) are designed but not deployed. Editable source: <a href="docs/architecture.drawio"><code>docs/architecture.drawio</code></a>. Step-by-step flow: <a href="docs/request_flow.md"><code>docs/request_flow.md</code></a>.</sub>
 
 ---
 
@@ -319,13 +319,18 @@ Bedrock cannot change chunking on an existing data source. If `provision_knowled
 
 ## 🗺 Roadmap
 
-- [ ] Derive the memory `actor_id` from the JWT `sub` claim
+- [x] Derive the memory `actor_id` from the validated JWT (username claim)
+- [x] Session (short-term) memory so follow-up questions keep their context
+- [x] Knowledge base on OpenSearch Serverless with hybrid search and hierarchical chunking
+- [x] Agent runtime in a VPC (single AZ, NAT gateway, HTTPS-only egress)
+- [x] GitHub Actions CI/CD: tests and CDK synth on every push; `cdk deploy` of `FinWise-Platform` via OIDC after CI passes on `main`
+- [ ] Second AZ for the runtime subnet (high availability) and interface VPC endpoints
+- [ ] Reranking (Cohere Rerank 3.5, needs the AWS Marketplace subscription) and metadata filters
 - [ ] Guardrail PII filter and numbered guardrail versions
 - [ ] Scoped CDK IAM role in place of managed policies on the runtime role
 - [ ] CloudFront and AWS WAF in front of the UI, with rate limiting
-- [ ] Move the knowledge base to OpenSearch Serverless with hybrid search, reranking and metadata filters (built-in, opt-in) if the corpus grows into long policy documents, exact-identifier search or per-customer filtering
 - [ ] Event-driven knowledge-base sync (S3 → EventBridge → Lambda) with PDF-aware PII scanning
-- [ ] CodePipeline with test, evaluation and guardrail gates before release
+- [ ] Agent container deploy in CI/CD with evaluation and guardrail gates (today: `./deploy.sh`)
 - [ ] Async guardrail streaming in production (~55% faster time-to-first-token)
 - [ ] Langfuse tracing, CloudTrail, GuardDuty and customer-managed KMS keys
 - [ ] EU-region deployment option for GDPR data residency

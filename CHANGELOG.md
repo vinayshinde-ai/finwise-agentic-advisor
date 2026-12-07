@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-07
+### Added
+- Session (short-term) memory: the last 5 turns of a chat are read back from AgentCore Memory, so follow-up questions keep their context.
+- Caller identity from the runtime-validated Cognito token (forwarded `Authorization` header); memory is keyed to the verified user, not the client-supplied `actor_id`.
+- AgentCore runtime runs in a single-AZ VPC (private subnet in us-east-1a, NAT gateway, S3/DynamoDB gateway endpoints, HTTPS-only egress), deployed as the `FinWise-Platform` CDK stack.
+- CI/CD: GitHub Actions deploys `FinWise-Platform` after CI passes on `main`, through an OIDC role (`finwise-github-deploy`) that can only assume the CDK bootstrap roles. CI now also synthesizes the stack.
+- `scripts/apply_runtime_config.py` re-applies VPC mode and the header allowlist after every `deploy.sh` launch.
+### Fixed
+- AgentCore Memory calls failed with AccessDenied: the runtime role now has an inline policy for the four memory actions on the one memory.
+- One blocked (crypto) question blocked every later question in the same chat: blocked turns are no longer stored or replayed.
+- Stock comparisons for 1, 3 and 6 months returned no data (yfinance needs `1mo`/`3mo`/`6mo`); missing closing prices no longer produce `nan%`.
+- Guardrail blocked message reworded so it fits every guardrail policy.
+### Changed
+- `bedrock-agentcore` 1.30.0 (request headers in the request context), `boto3`/`botocore` 1.44.19.
+
 ## [1.0.0] — 2026-12-01
 
 ### Added

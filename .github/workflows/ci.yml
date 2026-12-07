@@ -31,7 +31,7 @@ jobs:
           uv venv --clear --python 3.12
           uv pip install -r requirements.txt -r requirements-test.txt
       - name: Compile check
-        run: .venv/bin/python -m py_compile main.py request_factory.py budget_agent.py financial_analysis_agent.py knowledge_base.py input_sanitizer.py config.py utils/*.py scripts/*.py
+        run: .venv/bin/python -m py_compile main.py request_factory.py budget_agent.py financial_analysis_agent.py knowledge_base.py input_sanitizer.py config.py caller_identity.py utils/*.py scripts/*.py
       - name: Run tests
         run: .venv/bin/python -m pytest -q
 
@@ -72,3 +72,8 @@ jobs:
         run: npm run build
       - name: Unit tests
         run: npx jest --ci
+      - name: Synthesize FinWise-Platform (no AWS credentials needed)
+        env:
+          CDK_DEFAULT_ACCOUNT: "084375584362"
+          CDK_DEFAULT_REGION: us-east-1
+        run: npx cdk synth FinWise-Platform --quiet

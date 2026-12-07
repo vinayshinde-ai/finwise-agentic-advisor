@@ -65,8 +65,7 @@ BLOCKED_WORDS = [
 # One message per direction covers every guardrail policy (crypto denied topic,
 # content filters, prompt attacks), so the wording must fit all of them.
 BLOCKED_INPUT_MESSAGING = (
-    "I can't help with that request. I don't provide cryptocurrency investment advice, "
-    "and I can only access your own account information. "
+    "I can't help with that request. I don't provide cryptocurrency investment advice. "
     "Please ask about budgeting, investing or insurance."
 )
 BLOCKED_OUTPUTS_MESSAGING = (

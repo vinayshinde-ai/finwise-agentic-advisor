@@ -14,7 +14,7 @@ from knowledge_base import knowledge_base_tool
 from config import validate_startup
 from request_factory import create_request_context, register_tools, GUARDRAIL_REFUSAL_MESSAGE
 from input_sanitizer import InputSanitizer
-from customer_data import CallerIdentity, identity_from_authorization
+from caller_identity import CallerIdentity, identity_from_authorization
 from typing import Optional
 
 import uuid

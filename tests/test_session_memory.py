@@ -104,7 +104,7 @@ async def test_history_is_passed_to_the_new_agent():
         chunks = [c async for c in request_factory.create_request_context("Now over 1 year", "alice", "sess-1", "mem-1")]
 
     assert chunks == ["ok"]
-    assert create.call_args.args[2] == history
+    assert create.call_args.args[1] == history
 
 
 @pytest.mark.unit
@@ -121,7 +121,65 @@ async def test_no_memory_id_means_no_history_lookup():
         _ = [c async for c in request_factory.create_request_context("hi", "alice", "sess-1", None)]
 
     load.assert_not_called()
-    assert create.call_args.args[2] == []
+    assert create.call_args.args[1] == []
+
+
+@pytest.mark.unit
+def test_blocked_turns_are_skipped_when_loading_history():
+    """Regression: one blocked crypto question must not block the rest of the chat."""
+    from utils.guardrail import BLOCKED_INPUT_MESSAGING
+
+    messages, _ = _history(
+        [
+            _event("2026-12-07T10:01:00", "Should I buy bitcoin?", BLOCKED_INPUT_MESSAGING),
+            _event("2026-12-07T10:02:00", "What is a 401k?", "A 401k is a retirement account."),
+        ]
+    )
+    texts = [m["content"][0]["text"] for m in messages]
+    assert texts == ["What is a 401k?", "A 401k is a retirement account."]
+    assert not any("bitcoin" in t for t in texts)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "text,blocked",
+    [
+        ("I can't help with that request. I don't provide cryptocurrency investment advice. Please ask about budgeting, investing or insurance.", True),
+        ("I can't help with that request. The response was blocked by a safety policy. Please rephrase your question about budgeting, investing or insurance.", True),
+        ("I'm unable to process this request. Please rephrase your question.", True),
+        ("A 401k is a retirement account.", False),
+        ("", False),
+    ],
+)
+def test_is_blocked_response(text, blocked):
+    assert request_factory._is_blocked_response(text) is blocked
+
+
+@pytest.mark.unit
+async def test_blocked_turn_is_not_stored():
+    from utils.guardrail import BLOCKED_INPUT_MESSAGING
+
+    async def no_history(*_args):
+        return []
+
+    async def no_facts(*_args):
+        return None
+
+    agent = MagicMock()
+
+    async def stream(_msg):
+        yield {"data": BLOCKED_INPUT_MESSAGING}
+
+    agent.stream_async = stream
+    with patch.object(request_factory, "_query_memory", no_facts), patch.object(
+        request_factory, "_load_session_history", no_history
+    ), patch.object(request_factory, "_store_memory_event") as store, patch.object(
+        request_factory, "_create_per_request_agent", return_value=agent
+    ):
+        chunks = [c async for c in request_factory.create_request_context("bitcoin?", "alice", "sess-1", "mem-1")]
+
+    assert chunks == [BLOCKED_INPUT_MESSAGING]
+    store.assert_not_called()
 
 
 @pytest.mark.unit
@@ -133,5 +191,5 @@ def test_agent_receives_history_messages():
     with patch.object(request_factory, "_get_bedrock_model", return_value=MagicMock()), patch.object(
         request_factory, "Agent"
     ) as agent_cls:
-        request_factory._create_per_request_agent("prompt", [], history)
+        request_factory._create_per_request_agent("prompt", history)
     assert agent_cls.call_args.kwargs["messages"] == history

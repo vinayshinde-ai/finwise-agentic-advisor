@@ -6,17 +6,12 @@ import { FinWisePlatformStack } from "../lib/finwise-platform-stack";
 
 const app = new cdk.App();
 
-// Deployed platform stack (Gateway + MCP tools + DynamoDB). Needs the live Cognito
-// pool and client, passed by scripts/deploy_platform.sh.
-const cognitoUserPoolId = process.env.FINWISE_COGNITO_POOL_ID;
-const cognitoClientId = process.env.FINWISE_COGNITO_CLIENT_ID;
-if (cognitoUserPoolId && cognitoClientId) {
-  new FinWisePlatformStack(app, "FinWise-Platform", {
-    env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: "us-east-1" },
-    cognitoUserPoolId,
-    cognitoClientId,
-  });
-}
+// Deployed platform stack: runtime VPC + GitHub Actions deploy role.
+// Deployed by scripts/deploy_platform.sh locally and by .github/workflows/deploy.yml.
+new FinWisePlatformStack(app, "FinWise-Platform", {
+  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: "us-east-1" },
+  githubRepository: "vinayshinde-ai/finwise-agentic-advisor",
+});
 
 // Staging environment
 new ProductionHardeningStack(app, "ProductionHardening-Staging", {

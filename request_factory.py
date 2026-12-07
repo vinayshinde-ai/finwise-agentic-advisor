@@ -22,8 +22,12 @@ from bedrock_agentcore.memory import MemoryClient
 from botocore.exceptions import ClientError
 
 from config import REQUIRED_REGION
-from customer_data import CallerIdentity, build_customer_tools
+from caller_identity import CallerIdentity
 from utils import get_guardrail_id
+from utils.guardrail import BLOCKED_INPUT_MESSAGING, BLOCKED_OUTPUTS_MESSAGING
+
+# Both guardrail blocked messages start with this text.
+_BLOCKED_PREFIX = "I can't help with that request"
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +218,16 @@ _SESSION_HISTORY_TURNS: int = 5
 _SESSION_HISTORY_MAX_CHARS: int = 4000
 
 
+def _is_blocked_response(text: str) -> bool:
+    """True when the text is a guardrail blocked message or the generic refusal."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    return cleaned in (GUARDRAIL_REFUSAL_MESSAGE, BLOCKED_INPUT_MESSAGING, BLOCKED_OUTPUTS_MESSAGING) or (
+        cleaned.startswith(_BLOCKED_PREFIX) and len(cleaned) <= len(BLOCKED_INPUT_MESSAGING) + 50
+    )
+
+
 def _event_text(event: dict, role: str) -> str:
     """Return the text of the conversational payload with the given role in an event."""
     for item in event.get("payload") or []:
@@ -242,7 +256,9 @@ def _fetch_session_history(memory_id: str, actor_id: str, session_id: str) -> li
     for event in events[-_SESSION_HISTORY_TURNS:]:
         user_text = _event_text(event, "USER")
         assistant_text = _event_text(event, "ASSISTANT")
-        if user_text and assistant_text:
+        # Skip blocked turns: the guardrail checks the whole conversation, so a
+        # blocked question in history would block every later question too.
+        if user_text and assistant_text and not _is_blocked_response(assistant_text):
             messages.append({"role": "user", "content": [{"text": user_text}]})
             messages.append({"role": "assistant", "content": [{"text": assistant_text}]})
     return messages
@@ -263,23 +279,7 @@ async def _load_session_history(memory_id: str, actor_id: str, session_id: str) 
         return []
 
 
-CUSTOMER_TOOLS_PROMPT: str = (
-    "\n\nYou also have the signed-in customer's own account data:\n"
-    "- **customer_profile_tool**: their profile (risk profile, income, goals)\n"
-    "- **customer_portfolio_tool**: their current holdings and cash balance\n"
-    "Use these when the user refers to themselves ('my portfolio', 'my risk "
-    "profile', 'given my income'). They only ever return this user's data.\n"
-    "If the user asks about ANY other customer or person's account, do not call "
-    "these tools: reply that you can only access their own account information. "
-    "Never describe this user's data as belonging to someone else."
-)
-
-
-def _create_per_request_agent(
-    enhanced_prompt: str,
-    extra_tools: Optional[list] = None,
-    history: Optional[list] = None,
-) -> Agent:
+def _create_per_request_agent(enhanced_prompt: str, history: Optional[list] = None) -> Agent:
     """Create a fresh Agent instance for an individual request.
 
     This ensures complete isolation - each request gets its own conversation
@@ -294,7 +294,7 @@ def _create_per_request_agent(
     return Agent(
         model=_get_bedrock_model(),
         system_prompt=enhanced_prompt,
-        tools=_AGENT_TOOLS + list(extra_tools or []),
+        tools=_AGENT_TOOLS,
         messages=list(history or []),
         conversation_manager=SummarizingConversationManager(
             summary_ratio=0.3,
@@ -451,7 +451,6 @@ async def create_request_context(
     # Step 0: The verified identity wins over the client-supplied actor_id
     if identity is not None:
         actor_id = identity.customer_id
-    customer_tools = build_customer_tools(identity)
 
     # Step 1: Long-term facts and this session's recent turns, loaded in parallel
     memory_context: Optional[str] = None
@@ -468,11 +467,8 @@ async def create_request_context(
     else:
         enhanced_prompt = ORCHESTRATOR_PROMPT
 
-    if customer_tools:
-        enhanced_prompt += CUSTOMER_TOOLS_PROMPT
-
     # Step 3: Create a per-request agent with isolated conversation history
-    request_agent = _create_per_request_agent(enhanced_prompt, customer_tools, history)
+    request_agent = _create_per_request_agent(enhanced_prompt, history)
 
     # Step 4: Stream response with guardrail intervention handling
     full_response = ""
@@ -523,8 +519,9 @@ async def create_request_context(
             return
         raise
 
-    # Step 5: Store conversation in memory (post-response, non-blocking)
-    if memory_id:
+    # Step 5: Store conversation in memory (post-response, non-blocking).
+    # Blocked turns are not stored, so they cannot poison later turns.
+    if memory_id and not _is_blocked_response(full_response):
         try:
             await asyncio.to_thread(
                 _store_memory_event,
