@@ -32,3 +32,4 @@ benchmark_profile.json
 .hypothesis/
 .pytest_cache/
 *.bak
+.platform.env

@@ -221,6 +221,19 @@ fi
 # Values are passed via the environment (not string-spliced into Python literals)
 # so a stray quote/newline in a derived value cannot break or inject the heredoc.
 export AWS_ACCOUNT REGION MEMORY_ID COGNITO_CLIENT_ID COGNITO_POOL_ID KNOWLEDGE_BASE_ID KNOWLEDGE_BASE_RELEVANCE_THRESHOLD
+
+# Platform settings (Gateway URL, VPC subnets/security groups) from scripts/deploy_platform.sh.
+# Values are read line by line, never sourced, so the file cannot run code.
+if [ -f "$PROJECT_DIR/.platform.env" ]; then
+  for KEY in GATEWAY_URL RUNTIME_SUBNET_IDS RUNTIME_SECURITY_GROUP_IDS; do
+    if [ -z "${!KEY:-}" ]; then
+      VALUE=$(grep "^$KEY=" "$PROJECT_DIR/.platform.env" | head -n1 | cut -d= -f2- | tr -d "\"' ")
+      [ -n "$VALUE" ] && export "$KEY=$VALUE"
+    fi
+  done
+fi
+[ -n "${GATEWAY_URL:-}" ] && echo "✓ Using AgentCore Gateway: $GATEWAY_URL"
+export GATEWAY_URL RUNTIME_SUBNET_IDS RUNTIME_SECURITY_GROUP_IDS
 python3 -c "
 import os
 from bedrock_agentcore_starter_toolkit import Runtime
@@ -263,6 +276,9 @@ if os.environ.get('KNOWLEDGE_BASE_ID'):
                 'KNOWLEDGE_BASE_METADATA_FILTER'):
         if os.environ.get(opt):
             env_vars[opt] = os.environ[opt]
+# Customer data tools over MCP (AgentCore Gateway), set by scripts/deploy_platform.sh.
+if os.environ.get('GATEWAY_URL'):
+    env_vars['GATEWAY_URL'] = os.environ['GATEWAY_URL']
 result = runtime.launch(env_vars=env_vars)
 print(f'Agent ARN: {result.agent_arn}')
 print(f'Agent ID: {result.agent_id}')
@@ -285,6 +301,12 @@ echo ""
 echo "✓ Agent deployed successfully"
 echo "  ARN: $AGENT_ARN"
 echo "  ID: $AGENT_ID"
+
+# Settings the toolkit does not manage: forward Authorization (per-user identity and
+# Gateway calls) and VPC networking. The toolkit resets them on every launch.
+echo ""
+echo "━━━ Step 1b: Applying runtime header and network settings ━━━"
+python3 -u "$PROJECT_DIR/scripts/apply_runtime_config.py" --runtime-id "$AGENT_ID"
 
 # ----------------------------------------------------------------------------
 # Step 2: Update Frontend Config

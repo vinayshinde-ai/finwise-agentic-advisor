@@ -22,6 +22,7 @@ from bedrock_agentcore.memory import MemoryClient
 from botocore.exceptions import ClientError
 
 from config import REQUIRED_REGION
+from customer_data import CallerIdentity, build_customer_tools
 from utils import get_guardrail_id
 
 logger = logging.getLogger(__name__)
@@ -197,7 +198,16 @@ def _fetch_memory_records(
     return memory_context
 
 
-def _create_per_request_agent(enhanced_prompt: str) -> Agent:
+CUSTOMER_TOOLS_PROMPT: str = (
+    "\n\nYou also have the signed-in customer's own account data:\n"
+    "- **customer_profile_tool**: their profile (risk profile, income, goals)\n"
+    "- **customer_portfolio_tool**: their current holdings and cash balance\n"
+    "Use these when the user refers to themselves ('my portfolio', 'my risk "
+    "profile', 'given my income'). They only ever return this user's data."
+)
+
+
+def _create_per_request_agent(enhanced_prompt: str, extra_tools: Optional[list] = None) -> Agent:
     """Create a fresh Agent instance for an individual request.
 
     This ensures complete isolation - each request gets its own conversation
@@ -212,7 +222,7 @@ def _create_per_request_agent(enhanced_prompt: str) -> Agent:
     return Agent(
         model=_get_bedrock_model(),
         system_prompt=enhanced_prompt,
-        tools=_AGENT_TOOLS,
+        tools=_AGENT_TOOLS + list(extra_tools or []),
         conversation_manager=SummarizingConversationManager(
             summary_ratio=0.3,
             preserve_recent_messages=5,
@@ -337,6 +347,7 @@ async def create_request_context(
     actor_id: str,
     session_id: str,
     memory_id: Optional[str],
+    identity: Optional[CallerIdentity] = None,
 ) -> AsyncGenerator[str, None]:
     """Create an isolated request context and stream the response.
 
@@ -355,12 +366,20 @@ async def create_request_context(
         actor_id: Identifier for the user (for memory namespacing).
         session_id: Session identifier for memory event correlation.
         memory_id: Optional AgentCore memory ID. If None, skips memory lookup.
+        identity: Caller identity from the runtime-validated access token. When
+            present it replaces ``actor_id`` (so memory is keyed to the verified
+            user) and enables the per-user customer data tools.
 
     Yields:
         String chunks from the agent's streaming response.
 
     Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 9.4
     """
+    # Step 0: The verified identity wins over the client-supplied actor_id
+    if identity is not None:
+        actor_id = identity.customer_id
+    customer_tools = build_customer_tools(identity)
+
     # Step 1: Query memory context (local variable only)
     memory_context: Optional[str] = None
     if memory_id:
@@ -372,8 +391,11 @@ async def create_request_context(
     else:
         enhanced_prompt = ORCHESTRATOR_PROMPT
 
+    if customer_tools:
+        enhanced_prompt += CUSTOMER_TOOLS_PROMPT
+
     # Step 3: Create a per-request agent with isolated conversation history
-    request_agent = _create_per_request_agent(enhanced_prompt)
+    request_agent = _create_per_request_agent(enhanced_prompt, customer_tools)
 
     # Step 4: Stream response with guardrail intervention handling
     full_response = ""

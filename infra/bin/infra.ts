@@ -2,8 +2,21 @@
 import "source-map-support/register";
 import * as cdk from "aws-cdk-lib";
 import { ProductionHardeningStack } from "../lib/production-hardening-stack";
+import { FinWisePlatformStack } from "../lib/finwise-platform-stack";
 
 const app = new cdk.App();
+
+// Deployed platform stack (Gateway + MCP tools + DynamoDB). Needs the live Cognito
+// pool and client, passed by scripts/deploy_platform.sh.
+const cognitoUserPoolId = process.env.FINWISE_COGNITO_POOL_ID;
+const cognitoClientId = process.env.FINWISE_COGNITO_CLIENT_ID;
+if (cognitoUserPoolId && cognitoClientId) {
+  new FinWisePlatformStack(app, "FinWise-Platform", {
+    env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: "us-east-1" },
+    cognitoUserPoolId,
+    cognitoClientId,
+  });
+}
 
 // Staging environment
 new ProductionHardeningStack(app, "ProductionHardening-Staging", {

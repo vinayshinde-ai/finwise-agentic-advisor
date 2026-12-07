@@ -14,6 +14,8 @@ from knowledge_base import knowledge_base_tool
 from config import validate_startup
 from request_factory import create_request_context, register_tools, GUARDRAIL_REFUSAL_MESSAGE
 from input_sanitizer import InputSanitizer
+from customer_data import CallerIdentity, identity_from_authorization
+from typing import Optional
 
 import uuid
 import os
@@ -74,8 +76,15 @@ register_tools([budget_agent_tool, financial_analysis_agent_tool, knowledge_base
 logger.info("Application tools registered with request factory")
 
 
+def _caller_identity(context) -> Optional[CallerIdentity]:
+    """Return the caller identity from the forwarded, runtime-validated Authorization header."""
+    headers = getattr(context, "request_headers", None) or {}
+    authorization = next((v for k, v in headers.items() if k.lower() == "authorization"), None)
+    return identity_from_authorization(authorization)
+
+
 @app.entrypoint
-async def invoke(payload):
+async def invoke(payload, context=None):
     """AI agent entrypoint with input sanitization and thread-safe request handling.
 
     Flow:
@@ -107,7 +116,9 @@ async def invoke(payload):
     # so create_request_context cleanly skips memory lookup/store.
     memory_id = os.environ.get('AGENTCORE_MEMORY_ID') or None
     try:
-        async for chunk in create_request_context(user_message, actor_id, session_id, memory_id):
+        async for chunk in create_request_context(
+            user_message, actor_id, session_id, memory_id, identity=_caller_identity(context)
+        ):
             yield chunk
     except Exception as exc:
         # Catch any unhandled exceptions from the request pipeline.
