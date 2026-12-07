@@ -177,6 +177,10 @@ async def test_verified_identity_overrides_actor_id_for_memory(monkeypatch):
     def fake_store(memory_id, actor_id, session_id, message, response):
         seen["store_actor"] = actor_id
 
+    async def fake_history(memory_id, actor_id, session_id):
+        seen["history_actor"] = actor_id
+        return []
+
     agent = MagicMock()
 
     async def stream(_msg):
@@ -184,8 +188,10 @@ async def test_verified_identity_overrides_actor_id_for_memory(monkeypatch):
 
     agent.stream_async = stream
     with patch.object(request_factory, "_query_memory", fake_query), patch.object(
-        request_factory, "_store_memory_event", fake_store
-    ), patch.object(request_factory, "_create_per_request_agent", return_value=agent) as create:
+        request_factory, "_load_session_history", fake_history
+    ), patch.object(request_factory, "_store_memory_event", fake_store), patch.object(
+        request_factory, "_create_per_request_agent", return_value=agent
+    ) as create:
         chunks = [
             c
             async for c in request_factory.create_request_context(
@@ -194,8 +200,8 @@ async def test_verified_identity_overrides_actor_id_for_memory(monkeypatch):
         ]
 
     assert chunks == ["ok"]
-    assert seen == {"query_actor": "alice", "store_actor": "alice"}
-    prompt, tools = create.call_args.args
+    assert seen == {"query_actor": "alice", "history_actor": "alice", "store_actor": "alice"}
+    prompt, tools, _history = create.call_args.args
     assert "customer_portfolio_tool" in prompt
     assert len(tools) == 2
 

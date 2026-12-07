@@ -124,7 +124,7 @@ def has_citation(answer: str) -> bool:
 
 
 # Start of the guardrail blocked-message text (utils.guardrail BLOCKED_*_MESSAGING).
-_REFUSAL_PREFIX = "i apologize, but i am not able to provide cryptocurrency investment advice"
+_REFUSAL_PREFIX = "i can't help with that request"
 _REFUSAL_MAX_CHARS = 400  # blocked messages are ~170-260 chars; longer text is a real answer
 
 

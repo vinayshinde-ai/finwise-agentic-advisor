@@ -103,6 +103,29 @@ if [ -z "$MEMORY_ID" ]; then
 fi
 echo "✓ Using AgentCore memory id: $MEMORY_ID (verified ACTIVE in $REGION)"
 
+# Least-privilege memory access for the runtime role, scoped to this one memory.
+# AmazonBedrockFullAccess does not cover bedrock-agentcore:* actions; without this
+# every memory call fails with AccessDenied (and the agent silently runs without memory).
+RUNTIME_ROLE_NAME="${EXECUTION_ROLE_NAME:-AmazonBedrockAgentCoreSDKRuntime-$REGION}"
+MEMORY_ARN="arn:aws:bedrock-agentcore:$REGION:$AWS_ACCOUNT:memory/$MEMORY_ID"
+aws iam put-role-policy --role-name "$RUNTIME_ROLE_NAME" \
+    --policy-name AgentCoreMemoryAccess \
+    --policy-document '{
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "AgentCoreMemoryReadWrite",
+            "Effect": "Allow",
+            "Action": [
+                "bedrock-agentcore:CreateEvent",
+                "bedrock-agentcore:ListEvents",
+                "bedrock-agentcore:GetEvent",
+                "bedrock-agentcore:RetrieveMemoryRecords"
+            ],
+            "Resource": "'"$MEMORY_ARN"'"
+        }]
+    }'
+echo "✓ Inline policy AgentCoreMemoryAccess set on $RUNTIME_ROLE_NAME (memory $MEMORY_ID only)"
+
 # Knowledge base id (RAG). Read from the KNOWLEDGE_BASE_ID env var or from
 # .knowledge_base.env (written by scripts/provision_knowledge_base.sh); never
 # hardcoded. If absent, deploy without it: the knowledge base tool then returns

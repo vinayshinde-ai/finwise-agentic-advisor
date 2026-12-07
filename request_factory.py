@@ -69,7 +69,13 @@ ORCHESTRATOR_PROMPT: str = (
     "- Always provide a cohesive summary that combines insights from multiple "
     "tools when applicable\n"
     "- Maintain a helpful, professional tone and include appropriate disclaimers "
-    "about financial advice\n\n"
+    "about financial advice\n"
+    "- NEVER state stock prices, returns, percentages or other market figures "
+    "unless **financial_analysis_agent_tool** returned them in THIS turn. Earlier "
+    "turns of the conversation are context only: when a follow-up changes the "
+    "tickers, the time period or the amount (for example 'now over 1 year'), call "
+    "**financial_analysis_agent_tool** again with the full request. Do not reuse, "
+    "estimate or round numbers from earlier answers\n\n"
     "When a user asks a question:\n"
     "1. Determine which tool(s) are most appropriate\n"
     "2. Call the relevant tool(s) with focused queries\n"
@@ -198,16 +204,82 @@ def _fetch_memory_records(
     return memory_context
 
 
+# ---------------------------------------------------------------------------
+# Short-term (session) memory: the last turns of this conversation, read back
+# from AgentCore Memory events so follow-up questions keep their context.
+# Events are keyed by actor_id (the verified user) and session_id, so a user
+# can only ever load their own session.
+# ---------------------------------------------------------------------------
+_SESSION_HISTORY_TURNS: int = 5
+_SESSION_HISTORY_MAX_CHARS: int = 4000
+
+
+def _event_text(event: dict, role: str) -> str:
+    """Return the text of the conversational payload with the given role in an event."""
+    for item in event.get("payload") or []:
+        conv = item.get("conversational") if isinstance(item, dict) else None
+        if conv and conv.get("role") == role:
+            content = conv.get("content") or {}
+            text = content.get("text", "") if isinstance(content, dict) else ""
+            return (text or "")[:_SESSION_HISTORY_MAX_CHARS]
+    return ""
+
+
+def _fetch_session_history(memory_id: str, actor_id: str, session_id: str) -> list:
+    """Return the last turns of this session as Strands messages (oldest first).
+
+    Only events holding both a user and an assistant message are used, so the
+    history always alternates user/assistant as the Converse API requires.
+    """
+    events = MemoryClient().list_events(
+        memory_id=memory_id,
+        actor_id=actor_id,
+        session_id=session_id,
+        max_results=_SESSION_HISTORY_TURNS * 4,
+    )
+    events = sorted(events or [], key=lambda e: str(e.get("eventTimestamp", "")))
+    messages: list = []
+    for event in events[-_SESSION_HISTORY_TURNS:]:
+        user_text = _event_text(event, "USER")
+        assistant_text = _event_text(event, "ASSISTANT")
+        if user_text and assistant_text:
+            messages.append({"role": "user", "content": [{"text": user_text}]})
+            messages.append({"role": "assistant", "content": [{"text": assistant_text}]})
+    return messages
+
+
+async def _load_session_history(memory_id: str, actor_id: str, session_id: str) -> list:
+    """Load session history with the memory timeout; return [] on any failure."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_fetch_session_history, memory_id, actor_id, session_id),
+            timeout=_MEMORY_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Session history load timed out for actor_id=%s", actor_id)
+        return []
+    except Exception as exc:
+        logger.warning("Session history load failed for actor_id=%s: %s", actor_id, str(exc))
+        return []
+
+
 CUSTOMER_TOOLS_PROMPT: str = (
     "\n\nYou also have the signed-in customer's own account data:\n"
     "- **customer_profile_tool**: their profile (risk profile, income, goals)\n"
     "- **customer_portfolio_tool**: their current holdings and cash balance\n"
     "Use these when the user refers to themselves ('my portfolio', 'my risk "
-    "profile', 'given my income'). They only ever return this user's data."
+    "profile', 'given my income'). They only ever return this user's data.\n"
+    "If the user asks about ANY other customer or person's account, do not call "
+    "these tools: reply that you can only access their own account information. "
+    "Never describe this user's data as belonging to someone else."
 )
 
 
-def _create_per_request_agent(enhanced_prompt: str, extra_tools: Optional[list] = None) -> Agent:
+def _create_per_request_agent(
+    enhanced_prompt: str,
+    extra_tools: Optional[list] = None,
+    history: Optional[list] = None,
+) -> Agent:
     """Create a fresh Agent instance for an individual request.
 
     This ensures complete isolation - each request gets its own conversation
@@ -223,6 +295,7 @@ def _create_per_request_agent(enhanced_prompt: str, extra_tools: Optional[list] 
         model=_get_bedrock_model(),
         system_prompt=enhanced_prompt,
         tools=_AGENT_TOOLS + list(extra_tools or []),
+        messages=list(history or []),
         conversation_manager=SummarizingConversationManager(
             summary_ratio=0.3,
             preserve_recent_messages=5,
@@ -380,10 +453,14 @@ async def create_request_context(
         actor_id = identity.customer_id
     customer_tools = build_customer_tools(identity)
 
-    # Step 1: Query memory context (local variable only)
+    # Step 1: Long-term facts and this session's recent turns, loaded in parallel
     memory_context: Optional[str] = None
+    history: list = []
     if memory_id:
-        memory_context = await _query_memory(memory_id, user_message, actor_id)
+        memory_context, history = await asyncio.gather(
+            _query_memory(memory_id, user_message, actor_id),
+            _load_session_history(memory_id, actor_id, session_id),
+        )
 
     # Step 2: Build enhanced prompt in a LOCAL variable - never mutate module state
     if memory_context:
@@ -395,7 +472,7 @@ async def create_request_context(
         enhanced_prompt += CUSTOMER_TOOLS_PROMPT
 
     # Step 3: Create a per-request agent with isolated conversation history
-    request_agent = _create_per_request_agent(enhanced_prompt, customer_tools)
+    request_agent = _create_per_request_agent(enhanced_prompt, customer_tools, history)
 
     # Step 4: Stream response with guardrail intervention handling
     full_response = ""

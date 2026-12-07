@@ -62,14 +62,16 @@ BLOCKED_WORDS = [
     "meme coin to buy",
 ]
 
+# One message per direction covers every guardrail policy (crypto denied topic,
+# content filters, prompt attacks), so the wording must fit all of them.
 BLOCKED_INPUT_MESSAGING = (
-    "I apologize, but I am not able to provide cryptocurrency investment advice. "
-    "It is best to consult with trusted finance specialists to learn about cryptocurrency investments."
+    "I can't help with that request. I don't provide cryptocurrency investment advice, "
+    "and I can only access your own account information. "
+    "Please ask about budgeting, investing or insurance."
 )
 BLOCKED_OUTPUTS_MESSAGING = (
-    "I apologize, but I am not able to provide cryptocurrency investment advice. "
-    "For your privacy and security, please modify your input and try again without including "
-    "cryptocurrency investment details."
+    "I can't help with that request. The response was blocked by a safety policy. "
+    "Please rephrase your question about budgeting, investing or insurance."
 )
 
 
