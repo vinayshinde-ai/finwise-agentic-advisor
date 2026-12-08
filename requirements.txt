@@ -133,7 +133,7 @@ markdown-it-py==4.0.0
     # via rich
 markdownify==1.2.0
     # via strands-agents-tools
-markupsafe==3.0.2
+markupsafe==3.0.4
     # via jinja2
 matplotlib==3.10.6
     # via finance-assistant (pyproject.toml)
